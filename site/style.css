@@ -251,7 +251,7 @@ footer { margin: auto; border-top: 1px solid var(--edge); padding: 24px clamp(16
 .hero-threshold-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 2px 12px; font-size: 12px; line-height: 1.45; padding: 2px 0; border-bottom: 1px solid rgba(62,75,77,.35); }
 .hero-threshold-row:last-child { border-bottom: 0; }
 .hero-threshold-key { color: var(--muted); min-width: 0; overflow-wrap: anywhere; }
-.hero-threshold-val { color: var(--text); min-width: 0; text-align: right; overflow-wrap: anywhere; }
+.hero-threshold-val { color: var(--text); min-width: 0; margin-left: auto; text-align: right; overflow-wrap: anywhere; }
 .threshold-source,.threshold-n { color: #9caeaa; font-size: 11px; }
 .cutoff-elevated { color: var(--gold); }
 .cutoff-high { color: var(--coral); }
@@ -266,6 +266,8 @@ footer { margin: auto; border-top: 1px solid var(--edge); padding: 24px clamp(16
 .incoming-context-table tbody th { color: var(--muted); font-weight: normal; }
 .incoming-context-table tbody td { color: var(--text); }
 .incoming-context-table tbody tr:last-child th,.incoming-context-table tbody tr:last-child td { border-bottom: 0; }
+.incoming-cell-meta { font-size: 11px; color: #9caeaa; margin-top: 2px; line-height: 1.35; font-variant-numeric: tabular-nums; }
+.incoming-context-note { font-size: 11.5px; color: #9caeaa; margin: 8px 0 0; line-height: 1.45; }
 .hero-alert-list { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 .hero-alert-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
 .hero-alert-link { display: inline-flex; align-items: flex-start; gap: 6px; font-size: 12px; line-height: 1.4; color: var(--mint); text-decoration: underline; text-decoration-color: rgba(85,221,163,.45); text-underline-offset: 2px; }
@@ -370,5 +372,5 @@ footer { margin: auto; border-top: 1px solid var(--edge); padding: 24px clamp(16
   .hero-thresholds-summary-toggle { margin-left: 0; }
   .hero-thresholds-grid { padding: 10px 12px; }
   .hero-threshold-row { flex-direction: column; align-items: flex-start; }
-  .hero-threshold-val { text-align: left; }
+  .hero-threshold-val { margin-left: 0; text-align: left; }
 }

@@ -262,12 +262,13 @@ const HERO_RANGE_META=Object.freeze({
  '24h':Object.freeze({label:'24 hours',title:'Last 24 hours',months:null}),
  '7d':Object.freeze({label:'7 days',title:'Last 7 days',months:null}),
  '1mo':Object.freeze({label:'1 month',title:'Last 1 month',months:1}),
+ '3mo':Object.freeze({label:'3 months',title:'Last 3 months',months:3}),
  '6mo':Object.freeze({label:'6 months',title:'Last 6 months',months:6}),
  '12mo':Object.freeze({label:'12 months',title:'Last 12 months',months:12}),
  all:Object.freeze({label:'All time',title:'All time',months:null}),
 });
-const HERO_HOURLY_LEFT_RANGES=Object.freeze(['24h','7d','1mo','6mo','12mo']);
-const HERO_DAILY_LEFT_RANGES=Object.freeze(['7d','1mo','6mo','12mo']);
+const HERO_HOURLY_LEFT_RANGES=Object.freeze(['24h','7d','1mo','3mo','6mo','12mo']);
+const HERO_DAILY_LEFT_RANGES=Object.freeze(['7d','1mo','3mo','6mo','12mo']);
 const isHeroRange=r=>typeof r==='string'&&Object.hasOwn(HERO_RANGE_META,r);
 const normalizeHeroRange=(r,hasHours)=>isHeroRange(r)?(r==='24h'&&!hasHours?'7d':r):(hasHours?'24h':'7d');
 function parseLocation(data,search='',hash='',defaultDesign='1'){
@@ -552,20 +553,23 @@ function prepareHeroPlot(D,heroRange=null,includeHsdir=true,cachedSeries=null){
  }
  let ratePeak=0;
  for(const v of retainedTotals.values())if(isFiniteNumber(v)&&v>ratePeak)ratePeak=v;
- let rateRank=null;
+ let rateRank=null,coreRateRank=null;
  const tEnd=times.length?times[times.length-1]:null;
  if(tEnd!==null&&totals[times.length-1]!=null){
   const activeSources=[];
-  let curFleet=0;
   for(const vec of vectors){
    for(const src of vec.sources){
     const v=src.values.get(tEnd),pop=src.populations.get(tEnd),pr=Number.isInteger(pop)&&pop>0?v/pop:NaN;
-    if(v!==undefined&&isFiniteNumber(pr)){activeSources.push({src,curPop:pop});curFleet+=pr*pop;}
+    if(v!==undefined&&isFiniteNumber(pr))activeSources.push({vecId:vec.id,src,curPop:pop,curVal:pr*pop});
    }
   }
-  if(activeSources.length&&isFiniteNumber(curFleet)){
+  const computeCompositeRank=srcList=>{
+   if(!srcList.length)return null;
+   let curFleetSub=0;
+   for(const item of srcList)curFleetSub+=item.curVal;
+   if(!isFiniteNumber(curFleetSub))return null;
    const fleetSum=new Map(),baseCnt=new Map();
-   for(const {src,curPop} of activeSources){
+   for(const {src,curPop} of srcList){
     const srcBase=new Map();
     if(win===HOUR){
      const scale=src.c?displayScale(src.c):1;
@@ -586,15 +590,18 @@ function prepareHeroPlot(D,heroRange=null,includeHsdir=true,cachedSeries=null){
     }
    }
    const fleetBaseline=[],baselineTimes=new Set();
-   for(const [t,cnt] of baseCnt)if(cnt===activeSources.length){
+   for(const [t,cnt] of baseCnt)if(cnt===srcList.length){
     const sumFl=fleetSum.get(t);
     if(isFiniteNumber(sumFl)){fleetBaseline.push(sumFl);baselineTimes.add(t);}
    }
    fleetBaseline.sort((a,b)=>a-b);
    const p90Fleet=fleetBaseline.length>=20?quantileSorted(fleetBaseline,0.90):null;
    const p99Fleet=fleetBaseline.length>=100?quantileSorted(fleetBaseline,0.99):null;
-   rateRank={...midrankPercentile(curFleet,fleetBaseline,baselineTimes.has(tEnd)),activeSources:activeSources.length,totalSources:configuredSources,p90Fleet,p99Fleet};
-  }
+   return {...midrankPercentile(curFleetSub,fleetBaseline,baselineTimes.has(tEnd)),activeSources:srcList.length,totalSources:configuredSources,p90Fleet,p99Fleet};
+  };
+  rateRank=computeCompositeRank(activeSources);
+  const coreSources=activeSources.filter(x=>x.vecId!=='dir'&&x.vecId!=='hsdir');
+  coreRateRank=coreSources.length>0&&coreSources.length<activeSources.length?computeCompositeRank(coreSources):null;
  }
  if(tEnd!==null){
   for(const g of openConnections?[...gaugeList,openConnections]:gaugeList){
@@ -636,9 +643,27 @@ function prepareHeroPlot(D,heroRange=null,includeHsdir=true,cachedSeries=null){
    }
    const p90=p90Per!==null&&pop>0&&isFiniteNumber(p90Per*pop)?p90Per*pop:null;
    const p99=p99Per!==null&&pop>0&&isFiniteNumber(p99Per*pop)?p99Per*pop:null;
-   return {id:fam.id,icon:fam.icon,title:fam.title,chartId:c.id,chartTitle:c.title,seriesKey:s.key,seriesName:s.name,n,pop,p90,p99,isPrimary:c.id===fam.primary&&s.key===famPrimaryKey};
+   const ranked=tEnd!==null?rankSeriesAt(s,idx,tEnd):null;
+   const curState=ranked?alertStateFor(ranked.rank,ranked.n,ranked.flatZero):'neutral';
+   const curRank=ranked&&isFiniteNumber(ranked.rank)?ranked.rank:-1;
+   return {id:fam.id,icon:fam.icon,title:fam.title,chartId:c.id,chartTitle:c.title,seriesKey:s.key,seriesName:s.name,n,pop,p90,p99,curState,curRank,isPrimary:c.id===fam.primary&&s.key===famPrimaryKey};
   });
-  const chosen=cands.find(x=>x.isPrimary)||cands.slice().sort((a,b)=>((b.p90??-1)-(a.p90??-1))||(b.n-a.n))[0];
+  let chosen;
+  if(fam.id==='directory'&&!includeHsdir){
+   const nonHsdir=cands.filter(x=>!(x.chartId==='directory_requests'&&(x.seriesKey==='hs_get'||x.seriesKey==='hs_post')));
+   if(nonHsdir.length){
+    const alerting=nonHsdir.filter(x=>x.curState==='high'||x.curState==='elevated');
+    if(alerting.length){
+     chosen=alerting.slice().sort((a,b)=>(sevOrder[b.curState]-sevOrder[a.curState])||(b.curRank-a.curRank)||((b.p90??-1)-(a.p90??-1)))[0];
+    }else{
+     chosen=nonHsdir.slice().sort((a,b)=>((b.p90>0?1:0)-(a.p90>0?1:0))||((b.chartId==='directory_rejections'?1:0)-(a.chartId==='directory_rejections'?1:0))||((b.p90??-1)-(a.p90??-1))||(b.n-a.n))[0];
+    }
+   }else{
+    chosen=cands.find(x=>x.isPrimary)||cands.slice().sort((a,b)=>((b.p90??-1)-(a.p90??-1))||(b.n-a.n))[0];
+   }
+  }else{
+   chosen=cands.find(x=>x.isPrimary)||cands.slice().sort((a,b)=>((b.p90??-1)-(a.p90??-1))||(b.n-a.n))[0];
+  }
   if(chosen)familyThresholds.push(chosen);
  }
  let hasMissingAlerts=false;
@@ -672,7 +697,7 @@ function prepareHeroPlot(D,heroRange=null,includeHsdir=true,cachedSeries=null){
   }),
  }));
  if(!hasAnyMeasured)return null;
- return {range:r,start,end,window:win,times,vectors,totals,maxTotal,maxSeries,ratePeak,rateRank,missingRates,partialRates,families,familyThresholds,
+ return {range:r,start,end,window:win,times,vectors,totals,maxTotal,maxSeries,ratePeak,rateRank,coreRateRank,missingRates,partialRates,families,familyThresholds,
   gauges:{openCircuits,directoryWaiting},openConnections,incomingConnections,relayRangeByTime,
   hasPartialRate,hasAnyMissing:hasMissingRate||hasMissingAlerts||hasMissingGauge};
 }
@@ -782,6 +807,7 @@ const FOCUS_ATTRS=['id','data-focus-key','data-view-heading','data-view',
  'data-series-select','data-band-toggle','data-family','data-child','data-explore','data-copy','data-query-kind','data-methods','data-chart-plot'];
 const DISPLAY_RELAY_ROLES=[['guard','guard'],['middle_only','middle-only'],['exit','exit'],['hsdir','HSDir'],['v2dir','V2Dir']];
 const TOR_FIXES=Object.freeze([
+ {issue:'Emergency relay DoS defense fixes (IPv6 handling under circuit floods)',status:'Released',statusClass:'released',release:'0.4.9.17',links:[['Release','https://forum.torproject.org/t/security-release-0-4-9-17/22454']]},
  {issue:'HSDir descriptor-signature log flood',status:'Open',statusClass:'open',release:'Related fixes in 0.4.9.15',links:[['#41339','https://gitlab.torproject.org/tpo/core/tor/-/issues/41339']]},
  {issue:'Directory request and HSDir outcome metrics',status:'Open',statusClass:'open',release:'—',links:[['#41460','https://gitlab.torproject.org/tpo/core/tor/-/issues/41460']]},
  {issue:'MetricsPort response under main-loop load',status:'Open',statusClass:'open',release:'—',links:[['#41458','https://gitlab.torproject.org/tpo/core/tor/-/issues/41458']]},
@@ -823,6 +849,7 @@ const FAMILY_PLAIN_SUMMARIES=Object.freeze({
  queues:'Circuits killed because buffered cells exceeded Tor’s outbound cell-queue limit.',
  exit:'Exit stream and DNS-lookup requests blocked when a single circuit opened too many streams.',
 });
+const showCoreBaseline=h=>!!(h?.coreRateRank&&h?.rateRank&&Number.isInteger(h.coreRateRank.n)&&h.coreRateRank.n>=20&&(h.coreRateRank.n>=Math.max(40,h.rateRank.n*2)||(h.rateRank.n<100&&h.coreRateRank.n>=100)));
 
 function createObservatory(data,browser,initialRelease=null){
  validateDataGraph(data);
@@ -1072,7 +1099,9 @@ function statPair(c,s){
   const peakTitle=isHour?`Highest retained sampled one-hour fleet value. ${peakTime}; ${count(peak?.fleet_peak_relays)} reporting relays.`:`Highest retained recorded 24-hour fleet value. ${peakTime}; ${count(peak?.fleet_peak_relays)} reporting relays.`;
   const peakLabel=isHour?'Sampled 1h fleet peak':'Recorded 24h fleet peak';
   const recordNote=isHour?'Highest sampled hourly fleet value':'Highest recorded 24h fleet value';
-  return `<div class="stat ${state.className}"><div class="stat-label">${label}</div><div class="stat-number">${escapeHtml(scaledText(c,curVal))} <small>${escapeHtml(headlineUnit(c,s))} · fleet mean</small></div>${winText?`<div class="stat-window">${escapeHtml(winText)}</div>`:''}<div class="stat-reference" title="${refTitle}">${escapeHtml(refAvgLabel)}: <b>${escapeHtml(referenceText)}</b></div>${isFiniteNumber(peak?.fleet_peak)&&peak.fleet_peak>0?`<div class="stat-peak" title="${escapeHtml(peakTitle)}">${peakLabel}: ${escapeHtml(scaledText(c,peak.fleet_peak))}</div>`:''}${percentileDisplay(state)}${currentReady&&peak?.current_is_record?`<small class="record-note">${recordNote}</small>`:''}<small class="stat-basis">${escapeHtml(basisText)}</small>${relayCountLine(s,period)}</div>`;
+  const peakScaledText=isFiniteNumber(peak?.fleet_peak)&&peak.fleet_peak>0?scaledText(c,peak.fleet_peak):null;
+  const peakPct=currentReady&&peakScaledText&&peakScaledText!=='Unavailable'?peakShare(curVal,peak.fleet_peak):null;
+  return `<div class="stat ${state.className}"><div class="stat-label">${label}</div><div class="stat-number">${escapeHtml(scaledText(c,curVal))} <small>${escapeHtml(headlineUnit(c,s))} · fleet mean</small></div>${winText?`<div class="stat-window">${escapeHtml(winText)}</div>`:''}<div class="stat-reference" title="${refTitle}">${escapeHtml(refAvgLabel)}: <b>${escapeHtml(referenceText)}</b></div>${peakScaledText!==null?`<div class="stat-peak" title="${escapeHtml(peakTitle)}">${peakLabel}: ${escapeHtml(peakScaledText)}${peakPct?` · ${escapeHtml(peakPct)} of peak`:''}</div>`:''}${percentileDisplay(state)}${currentReady&&peak?.current_is_record?`<small class="record-note">${recordNote}</small>`:''}<small class="stat-basis">${escapeHtml(basisText)}</small>${relayCountLine(s,period)}</div>`;
  };
  const hasHour=s.current?.hour!==undefined,dynamicId=timeRanges.card_slots.fixed.includes(range)?timeRanges.card_slots.fallback_dynamic:range;
  if(hasHour){
@@ -1296,10 +1325,18 @@ function heroThresholdsSection(h,is24h,isNonMidnightDay){
   const fmtCut=(val,n,minN)=>isFiniteNumber(val)?`${number(val)} events/s`:`— (<${count(minN)}${unitChar})`;
   const bRows=[];
   if(hasComposite){
-   bRows.push(`<div class="hero-threshold-row"><span class="hero-threshold-key" title="Fleet-scaled composite reference distribution (alert colors trigger at ≥90th / ≥99th midrank percentile).">${heroHsdir?'Composite mitigated &amp; flood rate':'Composite mitigated rate'}</span><span class="hero-threshold-val"><span class="cutoff-elevated">90th: ${escapeHtml(fmtCut(h.rateRank.p90Fleet,h.rateRank.n,20))}</span> · <span class="cutoff-high">99th: ${escapeHtml(fmtCut(h.rateRank.p99Fleet,h.rateRank.n,100))}</span> <span class="threshold-n">(${count(h.rateRank.n)}${unitChar})</span></span></div>`);
+   const coreVisible=showCoreBaseline(h);
+   bRows.push(`<div class="hero-threshold-row"><span class="hero-threshold-key" title="Fleet-scaled composite reference distribution (alert colors trigger at ≥90th / ≥99th midrank percentile).">${heroHsdir?'Composite mitigated &amp; flood rate':'Composite mitigated rate'}</span><span class="hero-threshold-val"><span class="cutoff-elevated">90th: ${escapeHtml(fmtCut(h.rateRank.p90Fleet,h.rateRank.n,20))}</span> · <span class="cutoff-high">99th: ${escapeHtml(fmtCut(h.rateRank.p99Fleet,h.rateRank.n,100))}</span> <span class="threshold-n">(${count(h.rateRank.n)}${unitChar}${coreVisible?' · overlap':''})</span></span></div>`);
+   if(coreVisible){
+    const coreRank=h.coreRateRank;
+    bRows.push(`<div class="hero-threshold-row"><span class="hero-threshold-key" title="Fleet-scaled reference across long-running core defense series (transport, circuits, intro, queues, exit), excluding newer directory/HSDir metrics that shorten the full composite overlap.">Core defenses (excl. newer dir)</span><span class="hero-threshold-val"><span class="cutoff-elevated">90th: ${escapeHtml(fmtCut(coreRank.p90Fleet,coreRank.n,20))}</span> · <span class="cutoff-high">99th: ${escapeHtml(fmtCut(coreRank.p99Fleet,coreRank.n,100))}</span> <span class="threshold-n">(${count(coreRank.n)}${unitChar})</span></span></div>`);
+   }
   }
   for(const fam of fams){
-   bRows.push(`<div class="hero-threshold-row"><span class="hero-threshold-key" title="${escapeHtml(`${fam.chartTitle}: ${fam.seriesName} reference quantile; any eligible series triggers family alerts at ≥90th / ≥99th midrank percentile.`)}">${escapeHtml(fam.icon)} ${escapeHtml(fam.title)} · ${escapeHtml(fam.seriesName)}</span><span class="hero-threshold-val"><span class="cutoff-elevated">90th: ${escapeHtml(fmtCut(fam.p90,fam.n,20))}</span> · <span class="cutoff-high">99th: ${escapeHtml(fmtCut(fam.p99,fam.n,100))}</span> <span class="threshold-n">(${count(fam.n)}${unitChar})</span></span></div>`);
+   const famLabel=fam.chartId&&fam.chartId!==family(fam.id)?.primary&&fam.chartTitle&&fam.chartTitle!==fam.seriesName
+    ?`${fam.icon} ${fam.title} · ${fam.chartTitle}: ${fam.seriesName}`
+    :`${fam.icon} ${fam.title} · ${fam.seriesName}`;
+   bRows.push(`<div class="hero-threshold-row"><span class="hero-threshold-key" title="${escapeHtml(`${fam.chartTitle}: ${fam.seriesName} reference quantile; any eligible series triggers family alerts at ≥90th / ≥99th midrank percentile.`)}">${escapeHtml(famLabel)}</span><span class="hero-threshold-val"><span class="cutoff-elevated">90th: ${escapeHtml(fmtCut(fam.p90,fam.n,20))}</span> · <span class="cutoff-high">99th: ${escapeHtml(fmtCut(fam.p99,fam.n,100))}</span> <span class="threshold-n">(${count(fam.n)}${unitChar})</span></span></div>`);
   }
   optionBHtml=`<div class="hero-threshold-col"><div class="hero-threshold-head"><h3>Reference rate percentiles</h3><span class="hero-threshold-sub" title="Alerts trigger at ≥90th / ≥99th midrank percentile">${winSub} · 90th / 99th pct in events/s</span></div><div class="hero-threshold-list">${bRows.join('')}</div></div>`;
  }
@@ -1502,26 +1539,37 @@ function heroCard(){
  const controls=`<div class="hero-controls">${windowControl}${controlGroup('Flow scale','Concurrent DoS flow scale','data-hero-scale',heroScale,[['linear','Linear'],['symlog','Symlog']])}<button class="hero-toggle ${heroHsdir?'active':''}" data-hero-hsdir aria-pressed="${heroHsdir}">HSDir GET/POST ${heroHsdir?'included':'excluded'}</button></div>`;
  const recScope=is24h?'1h record':'24h record';
  const dayScopeMeta=isNonMidnightDay?`${endWindow} · `:'';
- const heroPctBadge=(hasVal,rk,{isGauge=false,unitWord,extraScope='',scopeText=null})=>{
+ const heroPctBadge=(hasVal,rk,{isGauge=false,unitWord,extraScope='',scopeText=null,showOverlapNote=false})=>{
   if(!hasVal)return '';
   if(!rk||!Number.isInteger(rk.n)||rk.n<=0||(!rk.flatZero&&!isFiniteNumber(rk.rank))){
    return '<div class="hero-kpi-pct"><span class="percentile unknown" title="No matching reference intervals available">Percentile unavailable</span></div>';
   }
+  const overlapTag=showOverlapNote&&rk.n>=20?` <span class="hero-kpi-pct-note">(${count(rk.n)}${is24h?'h':'d'} overlap)</span>`:'';
   if(rk.flatZero){
-   return `<div class="hero-kpi-pct"><span class="percentile flat" title="${escapeHtml(`All ${count(rk.n)} reference ${unitWord} are zero${extraScope}.`)}">Percentile —</span></div>`;
+   return `<div class="hero-kpi-pct"><span class="percentile flat" title="${escapeHtml(`All ${count(rk.n)} reference ${unitWord} are zero${extraScope}.`)}">Percentile —</span>${overlapTag}</div>`;
   }
   const label=`${formatPercentileOrdinal(rk.rank)} percentile`;
   const cls=rk.n<20?'unknown':isGauge?'neutral':alertStateFor(rk.rank,rk.n,false);
   const scope=scopeText||(isGauge
    ?`Per-relay mean ranked vs ${count(rk.n)} reference ${unitWord} (resource gauge; does not trigger family alerts).`
    :`Fleet-scaled composite rate ranked vs ${count(rk.n)} matching reference ${unitWord}${extraScope}.`);
-  const shortTag=rk.n<20?` <span class="hero-kpi-pct-note">(${count(rk.n)}${is24h?'h':'d'})</span>`:'';
+  const shortTag=rk.n<20?` <span class="hero-kpi-pct-note">(${count(rk.n)}${is24h?'h':'d'})</span>`:overlapTag;
   return `<div class="hero-kpi-pct"><span class="percentile ${cls}" title="${escapeHtml(scope)}">${escapeHtml(label)}</span>${shortTag}</div>`;
  };
  const unitWord=is24h?'sampled hours':'days';
- const rateScopeExtra=h?.rateRank?` (${count(h.rateRank.activeSources)}/${count(h.rateRank.totalSources)} sources${latestPartial?'; partial coverage':''})`:'';
+ const coreVisible=showCoreBaseline(h);
+ let coreScopeNote='';
+ if(coreVisible){
+  const cr=h.coreRateRank;
+  const cutParts=[];
+  if(isFiniteNumber(cr.p90Fleet))cutParts.push(`90th: ${number(cr.p90Fleet)}/s`);
+  if(isFiniteNumber(cr.p99Fleet))cutParts.push(`99th: ${number(cr.p99Fleet)}/s`);
+  const cutSuffix=cutParts.length?` (${cutParts.join(', ')})`:'';
+  coreScopeNote=`; limited by newer ${heroHsdir?'directory/HSDir':'directory'} series — core defenses without newer directory series span ${count(cr.n)} ${unitWord}${cutSuffix}`;
+ }
+ const rateScopeExtra=h?.rateRank?` (${count(h.rateRank.activeSources)}/${count(h.rateRank.totalSources)} sources${latestPartial?'; partial coverage':''}${coreScopeNote})`:'';
  const rateMeta=(rateShare?`<div class="hero-kpi-meta">${escapeHtml(`${rateShare} of ${axisNumber(ratePeak)} peak (${recScope})`)}</div>`:'')
-  +heroPctBadge(total!=null,h?.rateRank,{isGauge:false,unitWord,extraScope:rateScopeExtra})
+  +heroPctBadge(total!=null,h?.rateRank,{isGauge:false,unitWord,extraScope:rateScopeExtra,showOverlapNote:coreVisible})
   +`<div class="hero-kpi-meta">${escapeHtml(`${endWindow}${isNonMidnightDay?' (completed UTC day)':''} · ${heroHsdir?'incl. HSDir GET/POST':'excl. HSDir GET/POST'}${latestPartial?' · partial source coverage':''}`)}</div>`;
  const openMeta=`<div class="hero-kpi-meta">${escapeHtml(openShare?`${dayScopeMeta}${openShare} of ${axisNumber(openPeak)} peak (${recScope})`:'Normalized to fleet record')}</div>`
   +heroPctBadge(open!=null,h?.gauges?.openCircuits?.latestRank,{isGauge:true,unitWord});
@@ -1598,11 +1646,11 @@ function heroCard(){
   ?'Live overview of flood traffic stopped by 1AEO relays, active DoS alert families, and open circuit or directory connection load.'
   :'Daily overview of flood traffic stopped by 1AEO relays, active DoS alert families, and open circuit or directory connection load.';
  const heroShortCaption=isHourly
-  ?'Non-overlapping 1h UTC intervals (Last 24 hours) and 24h UTC intervals (Last 7 days, Last 1 month, Last 6 months, Last 12 months, All time) across non-overlapping mitigated/flood rates, family alerts, and normalized resource gauges.'
-  :'Non-overlapping 24h UTC intervals (00:00 UTC) across Last 7 days, Last 1 month, Last 6 months, Last 12 months, and All time for non-overlapping mitigated/flood rates, family alerts, and normalized resource gauges.';
+  ?'Non-overlapping 1h UTC intervals (Last 24 hours) and 24h UTC intervals (Last 7 days, Last 1 month, Last 3 months, Last 6 months, Last 12 months, All time) across non-overlapping mitigated/flood rates, family alerts, and normalized resource gauges.'
+  :'Non-overlapping 24h UTC intervals (00:00 UTC) across Last 7 days, Last 1 month, Last 3 months, Last 6 months, Last 12 months, and All time for non-overlapping mitigated/flood rates, family alerts, and normalized resource gauges.';
  const heroFootnote=isHourly
-  ?'Non-overlapping 1-hour UTC intervals on Last 24 hours and 24-hour UTC intervals (00:00 UTC) on daily windows (Last 7 days, Last 1 month, Last 6 months, Last 12 months, and All time); desktop displays the selected Window alongside All time (or All time full-width when selected), while smaller screens switch among all six views with the same Window control. Counter sums exclude overlapping sub-series (<code>ntor_v3</code> within <code>ntor</code>; exitward queue hits within <code>circuit_killed_max_cell</code>; HSDir outcome breakdowns within <code>BEGIN_DIR</code> <code>hs_get</code>/<code>hs_post</code>). Alert lanes mark families with a qualifying DoS counter at rank ≥90 with at least 20 reference windows (elevated, unless the high rule applies) or rank ≥99 with at least 100 reference windows (high), using sampled 1-hour references on Last 24 hours and daily references on daily windows. Bottom resource gauges normalize to each series’ selected window peak on Last 24 hours through Last 12 months and retained fleet record on All time; KPI headlines pair latest absolute values with % of retained fleet peak and per-relay reference percentiles (ranked over matching active sources for the composite mitigated rate).'
-  :'Non-overlapping 24-hour UTC intervals (00:00 UTC); desktop displays the selected Window (Last 7 days, Last 1 month, Last 6 months, or Last 12 months) alongside All time (or All time full-width when selected), while smaller screens switch among all five views with the same Window control. Counter sums exclude overlapping sub-series (<code>ntor_v3</code> within <code>ntor</code>; exitward queue hits within <code>circuit_killed_max_cell</code>; HSDir outcome breakdowns within <code>BEGIN_DIR</code> <code>hs_get</code>/<code>hs_post</code>). Alert lanes mark families with a qualifying DoS counter at rank ≥90 with at least 20 reference days (elevated, unless the high rule applies) or rank ≥99 with at least 100 reference days (high). Bottom resource gauges normalize to each series’ selected window peak on Last 7 days through Last 12 months and retained fleet record on All time; KPI headlines pair latest absolute values with % of retained fleet peak and per-relay reference percentiles (ranked over matching active sources for the composite mitigated rate).';
+  ?'Non-overlapping 1-hour UTC intervals on Last 24 hours and 24-hour UTC intervals (00:00 UTC) on daily windows (Last 7 days, Last 1 month, Last 3 months, Last 6 months, Last 12 months, and All time); desktop displays the selected Window alongside All time (or All time full-width when selected), while smaller screens switch among all seven views with the same Window control. Counter sums exclude overlapping sub-series (<code>ntor_v3</code> within <code>ntor</code>; exitward queue hits within <code>circuit_killed_max_cell</code>; HSDir outcome breakdowns within <code>BEGIN_DIR</code> <code>hs_get</code>/<code>hs_post</code>). Alert lanes mark families with a qualifying DoS counter at rank ≥90 with at least 20 reference windows (elevated, unless the high rule applies) or rank ≥99 with at least 100 reference windows (high), using sampled 1-hour references on Last 24 hours and daily references on daily windows. Bottom resource gauges normalize to each series’ selected window peak on Last 24 hours through Last 12 months and retained fleet record on All time; KPI headlines pair latest absolute values with % of retained fleet peak and per-relay reference percentiles (ranked over matching active sources for the composite mitigated rate).'
+  :'Non-overlapping 24-hour UTC intervals (00:00 UTC); desktop displays the selected Window (Last 7 days, Last 1 month, Last 3 months, Last 6 months, or Last 12 months) alongside All time (or All time full-width when selected), while smaller screens switch among all six views with the same Window control. Counter sums exclude overlapping sub-series (<code>ntor_v3</code> within <code>ntor</code>; exitward queue hits within <code>circuit_killed_max_cell</code>; HSDir outcome breakdowns within <code>BEGIN_DIR</code> <code>hs_get</code>/<code>hs_post</code>). Alert lanes mark families with a qualifying DoS counter at rank ≥90 with at least 20 reference days (elevated, unless the high rule applies) or rank ≥99 with at least 100 reference days (high). Bottom resource gauges normalize to each series’ selected window peak on Last 7 days through Last 12 months and retained fleet record on All time; KPI headlines pair latest absolute values with % of retained fleet peak and per-relay reference percentiles (ranked over matching active sources for the composite mitigated rate).';
  return `<section id="concurrent-dos-overview" class="chart-card hero-card" data-hero-card-range="${escapeHtml(heroRange)}"><div class="card-heading"><div><div class="family-label">All six families · Concurrent DoS overview</div><h2>Concurrent DoS activity</h2></div>${controls}</div><p class="definition">${heroDesc}</p>${statusBannerHtml}${kpis}<figure>${panels}${legendHtml}${thresholdsHtml}<figcaption><b>Summary.</b> ${heroShortCaption}</figcaption><details class="method-details"><summary>Methodology &amp; overlap rules</summary><p>${heroFootnote}</p></details></figure></section>`;
 }
 function familyActiveAlerts(f,primaryChart,primarySeries){
@@ -1696,18 +1744,52 @@ function incomingContextCard(f,r){
  const hourly=isHourlyRelease(),cols=hourly?[['hour','Last hour'],['day','24h']]:[['day','24h']];
  const ser=k=>inc?.series?.find(s=>s.key===k);
  const openSer=open?.series?.find(s=>s.key==='open_connections')||open?.series?.[0];
+ const effectivePeakFor=(ch,s,p,curVal)=>{
+  const scale=displayScale(ch),rawPeak=s.peaks?.[p]?.fleet_peak;
+  let best=isFiniteNumber(rawPeak)&&rawPeak>0?rawPeak:0;
+  if(curVal!==null&&curVal>best)best=curVal;
+  if(p==='hour'){
+   if(isFiniteNumber(scale)){
+    const endH=validTime(ch.end)?Math.floor(ch.end/HOUR)*HOUR:(validTime(D.end)?Math.floor(D.end/HOUR)*HOUR:NaN);
+    if(validTime(endH)){
+     const obs=hourlyObservations(s,scale,endH-DAY,endH);
+     for(const v of obs.valuesByTime.values())if(isFiniteNumber(v)&&v>best)best=v;
+    }
+    for(const row of s.history?.sampled_hour||[])if(qualifiedSampledHourRow(row,scale)&&row[1]>best)best=row[1];
+   }
+  }else if(isFiniteNumber(scale)){
+   for(const row of s.history?.daily||[])if(qualifiedDailyRow(row,scale)&&row[1]>best)best=row[1];
+  }
+  return best>0?best:null;
+ };
+ const cellMeta=(ch,s,p,val)=>{
+  if(!ch||!s||val===null)return '';
+  const parts=[];
+  const pk=peakShare(val,effectivePeakFor(ch,s,p,val));
+  if(pk)parts.push(`${pk} of peak`);
+  const ref=s.reference?.[p];
+  if(ref&&Number.isInteger(ref.n)&&ref.n>0){
+   if(ref.flat_zero)parts.push('flat zero');
+   else if(isFiniteNumber(ref.current_percentile)&&ref.current_percentile>=0&&ref.current_percentile<=100){
+    parts.push(`${formatPercentileOrdinal(ref.current_percentile)} pct`);
+   }
+  }
+  return parts.length?`<div class="incoming-cell-meta">${escapeHtml(parts.join(' · '))}</div>`:'';
+ };
  const fmtVal=(ch,s,p,unit)=>{
   if(!ch||!s)return 'Unavailable';
   const v=currentValue(s,ch,p);
-  return v!==null?`${scaledText(ch,v)} ${unit}`:'Unavailable';
+  if(v===null)return 'Unavailable';
+  return `${escapeHtml(`${scaledText(ch,v)} ${unit}`)}${cellMeta(ch,s,p,v)}`;
  };
  const fmtRej=p=>{
-  if(!inc||!ser('rejected'))return 'Unavailable';
-  const rv=currentValue(ser('rejected'),inc,p);
+  const s=ser('rejected');
+  if(!inc||!s)return 'Unavailable';
+  const rv=currentValue(s,inc,p);
   if(rv===null)return 'Unavailable';
   const tv=ser('total')?currentValue(ser('total'),inc,p):null;
   const share=tv!=null?(tv>0?peakShare(rv,tv):rv===0?'0%':null):null;
-  return `${scaledText(inc,rv)} attempts/s${share?` · ${share} of total`:''}`;
+  return `${escapeHtml(`${scaledText(inc,rv)} attempts/s${share?` · ${share} of total`:''}`)}${cellMeta(inc,s,p,rv)}`;
  };
  const rows=[];
  if(inc){
@@ -1717,7 +1799,7 @@ function incomingContextCard(f,r){
  }
  if(open)rows.push(['Open incoming OR',cols.map(([p])=>fmtVal(open,openSer,p,'connections'))]);
  const targetId=inc?inc.id:open.id,linkLabel=inc?'Explore incoming OR connections →':'Explore open incoming OR →';
- return `<div class="incoming-context-card"><div class="incoming-context-head"><span class="incoming-context-title">Incoming OR connection traffic (context)</span><a href="${url('explorer',r,f.id,targetId)}" data-explore="${escapeHtml(f.id)}" data-chart="${escapeHtml(targetId)}" data-range="${escapeHtml(r)}">${linkLabel}</a></div><table class="incoming-context-table"><thead><tr><th>Metric</th>${cols.map(([,lbl])=>`<th>${escapeHtml(lbl)}</th>`).join('')}</tr></thead><tbody>${rows.map(([lbl,vals])=>`<tr><th>${escapeHtml(lbl)}</th>${vals.map(v=>`<td>${escapeHtml(v)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+ return `<div class="incoming-context-card"><div class="incoming-context-head"><span class="incoming-context-title">Incoming OR connection traffic (context)</span><a href="${url('explorer',r,f.id,targetId)}" data-explore="${escapeHtml(f.id)}" data-chart="${escapeHtml(targetId)}" data-range="${escapeHtml(r)}">${linkLabel}</a></div><table class="incoming-context-table"><thead><tr><th>Metric</th>${cols.map(([,lbl])=>`<th>${escapeHtml(lbl)}</th>`).join('')}</tr></thead><tbody>${rows.map(([lbl,vals])=>`<tr><th>${escapeHtml(lbl)}</th>${vals.map(v=>`<td>${v}</td>`).join('')}</tr>`).join('')}</tbody></table><p class="incoming-context-note">Rejected counts all received OR connections closed by Tor (rate, concurrent-IP, and other OR rejections), so it can slightly exceed the Connection-rate rule headline alone.</p></div>`;
 }
 function card(c,f,r){
  const s=primary(c),relaySrc=s.current?.hour&&'relays' in s.current.hour?s.current.hour:s.current?.day,relayCount=relaySrc&&'relays' in relaySrc?relaySrc.relays:c.relays;
@@ -1770,7 +1852,7 @@ function fixes(){
   ?`<h3>Current fleet build mix</h3><p>${validTime(builds.asOf)?`Snapshot as of <b>${date(builds.asOf)} ${time(builds.asOf)} UTC</b>`:'Current runtime inventory'}${scopeBits.length?` · ${scopeBits.join(' · ')}`:''}.</p><div class="table-scroll"><table><thead><tr><th>Tor version</th><th>Build</th><th>Relays</th></tr></thead><tbody>${builds.list.map(b=>`<tr><td>${b.sourceUrl?`<a href="${escapeHtml(b.sourceUrl)}" rel="noopener noreferrer">${escapeHtml(b.version)}</a>`:escapeHtml(b.version)}</td><td>${badgeFor(b)}</td><td>${count(b.relays)}</td></tr>`).join('')}${unverifiedRow}</tbody></table></div>`
   :'';
  const issueRows=TOR_FIXES.map(item=>`<tr><td>${escapeHtml(item.issue)}</td><td><span class="status-badge status-${item.statusClass}">${escapeHtml(item.status)}</span></td><td>${escapeHtml(item.release)}</td><td>${item.links.map(([label,href])=>`<a href="${escapeHtml(href)}" rel="noopener noreferrer">${escapeHtml(label)}</a>`).join(' · ')}</td></tr>`).join('');
- return `<section class="text-page"><h2 data-view-heading tabindex="-1">Tor fixes &amp; open issues</h2>${buildMix}<h3>Known issues &amp; upstream fixes</h3><p>Read-only status snapshot · 22 Nov 2026 UTC.</p><div class="table-scroll"><table><thead><tr><th>Issue or change</th><th>Status</th><th>Tor release</th><th>Source</th></tr></thead><tbody>${issueRows}</tbody></table></div></section>`;
+ return `<section class="text-page"><h2 data-view-heading tabindex="-1">Tor fixes &amp; open issues</h2>${buildMix}<h3>Known issues &amp; upstream fixes</h3><p>Read-only status snapshot · 29 Nov 2026 UTC.</p><div class="table-scroll"><table><thead><tr><th>Issue or change</th><th>Status</th><th>Tor release</th><th>Source</th></tr></thead><tbody>${issueRows}</tbody></table></div></section>`;
 }
 function methods(){
  const hasHour=isHourlyRelease()||timeRanges.periods.some(p=>p.window.unit==='hours');
@@ -1800,16 +1882,16 @@ function methods(){
  const customThresholds=dailyPeriods.filter(p=>p.minimum_comparison_windows!==30)
   .map(p=>`${count(p.minimum_comparison_windows)} for ${escapeHtml(p.label)}`);
  const summarySentence=hasHour
-  ?`The Overview opens with a <b>Concurrent DoS activity</b> card offering the same six <b>Window</b> options (<b>Last 24 hours</b>, <b>Last 7 days</b>, <b>Last 1 month</b>, <b>Last 6 months</b>, <b>Last 12 months</b>, and <b>All time</b>) on desktop and smaller screens — desktop displays the selected window alongside <b>All time</b> (or <b>All time</b> full-width when selected), while smaller screens switch among all six views — followed by the six chart families controlled by the global time range (${rangeList}) and Grid/Full width layout. The 2×2 summary panel pairs the <b>Last complete hour</b> and <b>24-hour average</b> with the active range’s average (defaulting to <b>${fallbackLabel}</b> when viewing ${fixedRangeLabels}) alongside <b>${fixedLabels.join('</b> and <b>')}</b>. Hover or use arrow keys on any chart to inspect individual UTC intervals and reporting-relay counts.`
-  :`The Overview opens with a <b>Concurrent DoS activity</b> card offering the same five <b>Window</b> options (<b>Last 7 days</b>, <b>Last 1 month</b>, <b>Last 6 months</b>, <b>Last 12 months</b>, and <b>All time</b>) on desktop and smaller screens — desktop displays the selected window alongside <b>All time</b> (or <b>All time</b> full-width when selected), while smaller screens switch among all five views — followed by the six chart families controlled by the global time range (${rangeList}) and Grid/Full width layout. The 2×2 summary panel pairs the <b>24-hour average</b> with the active range’s average (defaulting to <b>${fallbackLabel}</b> when viewing ${fixedRangeLabels}) alongside <b>${fixedLabels.join('</b> and <b>')}</b>. Hover or use arrow keys on any chart to inspect individual UTC days and reporting-relay counts.`;
+  ?`The Overview opens with a <b>Concurrent DoS activity</b> card offering the same seven <b>Window</b> options (<b>Last 24 hours</b>, <b>Last 7 days</b>, <b>Last 1 month</b>, <b>Last 3 months</b>, <b>Last 6 months</b>, <b>Last 12 months</b>, and <b>All time</b>) on desktop and smaller screens — desktop displays the selected window alongside <b>All time</b> (or <b>All time</b> full-width when selected), while smaller screens switch among all seven views — followed by the six chart families controlled by the global time range (${rangeList}) and Grid/Full width layout. The 2×2 summary panel pairs the <b>Last complete hour</b> and <b>24-hour average</b> with the active range’s average (defaulting to <b>${fallbackLabel}</b> when viewing ${fixedRangeLabels}) alongside <b>${fixedLabels.join('</b> and <b>')}</b>. Hover or use arrow keys on any chart to inspect individual UTC intervals and reporting-relay counts.`
+  :`The Overview opens with a <b>Concurrent DoS activity</b> card offering the same six <b>Window</b> options (<b>Last 7 days</b>, <b>Last 1 month</b>, <b>Last 3 months</b>, <b>Last 6 months</b>, <b>Last 12 months</b>, and <b>All time</b>) on desktop and smaller screens — desktop displays the selected window alongside <b>All time</b> (or <b>All time</b> full-width when selected), while smaller screens switch among all six views — followed by the six chart families controlled by the global time range (${rangeList}) and Grid/Full width layout. The 2×2 summary panel pairs the <b>24-hour average</b> with the active range’s average (defaulting to <b>${fallbackLabel}</b> when viewing ${fixedRangeLabels}) alongside <b>${fixedLabels.join('</b> and <b>')}</b>. Hover or use arrow keys on any chart to inspect individual UTC days and reporting-relay counts.`;
  const intervalLead=hasHour
   ?'The measurements come from Tor MetricsPort across non-overlapping 1-hour UTC intervals (<code>3,600s</code>) for the 24-hour snapshot and non-overlapping 24-hour UTC intervals (00:00:00 to 00:00:00 UTC) for daily views.'
   :'The measurements come from Tor MetricsPort across non-overlapping 24-hour UTC intervals (00:00:00 to 00:00:00 UTC).';
  const heroMethodDesc=hasHour
-  ?'The top Overview chart aligns three vertical tiers across non-overlapping <code>3,600s</code> UTC hours (for 24 hours) or <code>86,400s</code> UTC days (for 7 days, 1 month, 6 months, 12 months, and All time) on either a stacked linear or per-vector symlog rate scale: (1) additive source-unit rates excluding overlapping subsets (<code>ntor_v3</code> within <code>ntor</code>, exitward queue hits within <code>circuit_killed_max_cell</code>, and HSDir outcome breakdowns within <code>BEGIN_DIR</code> <code>hs_get</code>/<code>hs_post</code>, with optional <code>HSDir GET/POST</code> exclusion), (2) a six-family alert strip marking intervals where a qualifying DoS counter reaches rank ≥90 with at least 20 reference windows (elevated, unless the high rule applies) or rank ≥99 with at least 100 reference windows (high), and (3) hourly or daily fleet means for open circuits and stalled <code>BEGIN_DIR</code> connections normalized to each series’ window peak on Last 24 hours through Last 12 months and retained fleet record on All time. KPI headlines pair latest absolute values with % of retained fleet peak and per-relay reference percentiles (ranked over matching active sources for the composite mitigated rate).'
+  ?'The top Overview chart aligns three vertical tiers across non-overlapping <code>3,600s</code> UTC hours (for 24 hours) or <code>86,400s</code> UTC days (for 7 days, 1 month, 3 months, 6 months, 12 months, and All time) on either a stacked linear or per-vector symlog rate scale: (1) additive source-unit rates excluding overlapping subsets (<code>ntor_v3</code> within <code>ntor</code>, exitward queue hits within <code>circuit_killed_max_cell</code>, and HSDir outcome breakdowns within <code>BEGIN_DIR</code> <code>hs_get</code>/<code>hs_post</code>, with optional <code>HSDir GET/POST</code> exclusion), (2) a six-family alert strip marking intervals where a qualifying DoS counter reaches rank ≥90 with at least 20 reference windows (elevated, unless the high rule applies) or rank ≥99 with at least 100 reference windows (high), and (3) hourly or daily fleet means for open circuits and stalled <code>BEGIN_DIR</code> connections normalized to each series’ window peak on Last 24 hours through Last 12 months and retained fleet record on All time. KPI headlines pair latest absolute values with % of retained fleet peak and per-relay reference percentiles (ranked over matching active sources for the composite mitigated rate).'
   :'The top Overview chart aligns three vertical tiers across non-overlapping <code>86,400s</code> UTC days on either a stacked linear or per-vector symlog rate scale: (1) additive source-unit rates excluding overlapping subsets (<code>ntor_v3</code> within <code>ntor</code>, exitward queue hits within <code>circuit_killed_max_cell</code>, and HSDir outcome breakdowns within <code>BEGIN_DIR</code> <code>hs_get</code>/<code>hs_post</code>, with optional <code>HSDir GET/POST</code> exclusion), (2) a six-family alert strip marking days where a qualifying DoS counter reaches rank ≥90 with at least 20 reference days (elevated, unless the high rule applies) or rank ≥99 with at least 100 reference days (high), and (3) daily fleet means for open circuits and stalled <code>BEGIN_DIR</code> connections normalized to each series’ window peak on Last 7 days through Last 12 months and retained fleet record on All time. KPI headlines pair latest absolute values with % of retained fleet peak and per-relay reference percentiles (ranked over matching active sources for the composite mitigated rate).';
  const hourHeadlineRow=hasHour?'<tr><th>Last complete hour</th><td>Latest completed 1-hour UTC window (<code>3,600s</code>): per-source <code>rate(metric[1h])</code> before summing (<code>avg_over_time(metric[1h])</code> for gauges).</td></tr>':'';
- const headlineDayDesc=hasHour?'Rolling 24-hour UTC window ending at snapshot end (<code>86,400s</code>): per-source <code>rate(metric[1d])</code> before summing (<code>avg_over_time(metric[1d])</code> for gauges). On non-midnight hourly releases, selecting any daily window (<b>Last 7 days</b>, <b>Last 1 month</b>, <b>Last 6 months</b>, <b>Last 12 months</b>, or <b>All time</b>) updates Hero KPIs to the latest completed 00:00 UTC calendar day so their figures match the daily bars or areas.':'Latest completed UTC day (<code>86,400s</code>): per-source <code>rate(metric[1d])</code> before summing (<code>avg_over_time(metric[1d])</code> for gauges).';
+ const headlineDayDesc=hasHour?'Rolling 24-hour UTC window ending at snapshot end (<code>86,400s</code>): per-source <code>rate(metric[1d])</code> before summing (<code>avg_over_time(metric[1d])</code> for gauges). On non-midnight hourly releases, selecting any daily window (<b>Last 7 days</b>, <b>Last 1 month</b>, <b>Last 3 months</b>, <b>Last 6 months</b>, <b>Last 12 months</b>, or <b>All time</b>) updates Hero KPIs to the latest completed 00:00 UTC calendar day so their figures match the daily bars or areas.':'Latest completed UTC day (<code>86,400s</code>): per-source <code>rate(metric[1d])</code> before summing (<code>avg_over_time(metric[1d])</code> for gauges).';
  const refSentence=hasHour?'One-hour references sample one window every six hours. Daily references use complete 24-hour windows. Equal values share the middle percentile rank. The rank marker is omitted when both the reference values and the current measurement are zero.':'Daily references use complete non-overlapping 24-hour UTC windows. Equal values share the middle percentile rank. The rank marker is omitted when both the reference values and the current measurement are zero.';
  const peakSentence=hasHour?'Hourly peaks are labeled <b>Sampled 1h fleet peak</b>: older hourly data is sampled four times per day. <b>Recorded 24h fleet peak</b> uses retained daily observations plus the current 24-hour measurement. The reporting-relay count at each peak is included in its tooltip and data export.':'<b>Recorded 24h fleet peak</b> uses retained daily observations plus the current 24-hour measurement. The reporting-relay count at each peak is included in its tooltip and data export.';
  const bandSentence=hasHour?'The explorer band focuses on the selected series. Shading covers its 10th-90th percentile range, with a dashed median. The 24-hour plot uses sampled one-hour reference windows; daily ranges use 24-hour reference days.':'The explorer band focuses on the selected series. Shading covers its 10th-90th percentile range across 24-hour reference days, with a dashed median, across every configured time range.';
@@ -1831,7 +1913,11 @@ function methods(){
    :'<b>Non-sensitive gauge means:</b> <code>directory_waiting</code> floors below <code>0.05</code> to <code>0</code>, quantizes <code>[0.05, 1)</code> to <code>0.1</code>, and rounds <code>&gt;= 1</code> to 3 significant digits.',
  ].map(item=>`<li>${item}</li>`).join('');
  const scopeNoun=hasHour?'last complete hour':'latest complete UTC day';
- return `<section class="text-page"><h2 data-view-heading tabindex="-1">Metrics and percentiles</h2>${release?`<p>Release <code>${escapeHtml(release.id)}</code> · ${downloadLink('manifest.json','Release manifest','methods-manifest')}</p>`:''}<p>${intervalLead} ${summarySentence}</p><h3>Concurrent DoS overview</h3><p>${heroMethodDesc}</p><h3>Headline and historical windows</h3><table><tbody>${hourHeadlineRow}<tr><th>24-hour average</th><td>${headlineDayDesc}</td></tr>${periodRows}</tbody></table><h3>Historical averages &amp; Current 24h</h3><p>${dailyPeriods.map(p=>`<b>${escapeHtml(p.average_label)}</b>`).join(', ')} are unweighted arithmetic means of the measured daily fleet values in each period; missing days are excluded. These means keep fleet totals, while their <b>Current 24h</b> rulers normalize current and historical daily values per reporting relay.</p><p>Each historical ruler compares the current 24-hour average against non-overlapping qualifying daily values ending at or before the reference cutoff (${lagSentence}), keeping historical averages in their neutral color.</p><h3 id="reference" tabindex="-1">18-month reference</h3><p>The reference contains qualifying windows from the prior 18 calendar months, ending at 00:00 UTC on the day before the reference date. Newer metrics use their shorter available record (labeled <b>Reference average (N d / N h)</b> on cards). Dates and sample counts appear below each chart.</p><p>The 18-month average is calculated per reporting relay, then scaled to the current reporting count. Peaks use the fleet total recorded at that time.</p><p>${refSentence}</p><p>Current headline values, percentile labels and markers use the same color. Upper-tail colors start at the 90th percentile when at least 20 reference windows are available (the strongest color requires at least 100 reference windows and a rank at or above the 99th percentile); comparison windows with fewer than 20 daily intervals (such as 7 days) use a neutral short-window marker rather than upper-tail alert colors. Fewer than the minimum configured comparison windows use a muted color${customThresholds.length?` (${customThresholds.join(', ')})`:''}.</p><h3>Percentile and peak</h3><p>A percentile describes position in the reference distribution. A peak describes magnitude in the full retained record. The reference excludes the current 24-hour window, so even the 100th percentile can be below a newer recorded peak.</p><p>${peakSentence}</p><h3>Optional percentile band</h3><p>${bandSentence}</p><p>Each band interval is scaled by that interval’s reporting-relay count. All time applies the current reference to older observations. The band is off by default; enabling it focuses the selected series and expands the axis to include its reference range.</p><h3>${pubHeading}</h3><p>${pubSentence}</p><p>Reference date: <b>${escapeHtml(D.reference_window?.date||'Unavailable')}</b>. ${downloadLink(referenceDocument(D.reference_document),'Download the frozen reference','methods-reference')}.</p><h3>Coverage</h3><p>${covSentence}</p><h3>Dir-spec coarsening</h3><p>${coarseningIntro}</p><ul class="coarsening-list">${coarseningItems}</ul><h3>Relay counts</h3><p>Counts describe contributors to each statistic. Historical counts are daily averages over the same measured days as the metric average. Roles use the last recorded flags within each window; flag groups can overlap. Middle-only means Running with Guard, Exit, HSDir and V2Dir off. Historical counts require an available metric average. Exact role counts require complete flag coverage. With partial flag evidence, ranges include unclassified relays over the same contributing windows; endpoints are rounded outward. Unavailable counts appear as dashes.</p><h3>Tor builds</h3><p><b>Patched Tor</b> means Tor with our additional tor41339 changes; its upstream base version is shown. Build counts describe the ${scopeNoun}. Versions come from running-binary records and direct daemon responses linked to process records.</p><h3>Current DirCache 0 cohort</h3><p><b>Middle (DirCache 0)</b> uses configuration and matching flags for the ${scopeNoun}. This cohort contains ${count(D.dircache_cohort?.configured_nonexit_zero)} non-exit relays: ${count(D.dircache_cohort?.observed_controlport_zero)} observed effective configurations and ${count(D.dircache_cohort?.file_config_fallback_zero)} explicit configuration-file records.</p><p>${downloadLink('data.json','Download values, queries and provenance →','methods-json')}</p></section>`;
+ const heroDetailsHtml=`<p><b>Current flood status banner.</b> The status badge combines reference percentile rank with share of retained fleet peak along a five-step ladder: <b>Quiet</b> (all active families and the composite rate below the 90th percentile; <b>Alert status unavailable</b> or <b>Unavailable</b> when fewer than 20 reference windows or no measurements exist), <b>Localized activity</b> (≥90th pct family alerts with peak share &lt;5%, neutral composite rate, and fewer than 2 families ≥2% of peak), <b>Elevated flood activity</b> (≥90th pct activity at ≥5% of peak, ≥2 families ≥2% of peak, or ≥99th pct activity &lt;25% of peak), <b>Active surge</b> (≥99th pct at ≥25% of peak), and <b>Severe surge</b> (≥99th pct at ≥50% of peak, ≥2 families ≥99th pct at ≥25% of peak, or composite ≥99th pct at ≥50% of peak). On the 24-hour hourly view, any family with an active 24h alert that is neutral (or lacks a 1h comparison) in the last hour appears in a <b>24h alert</b> note below the summary line.</p>`
+  +`<p><b>Composite overlap vs Core defenses reference.</b> The composite mitigated rate percentile ranks the latest total strictly over matching reference intervals where all currently active rate sources were simultaneously measured (<code>overlap</code>). When newer directory or HSDir series shorten that overlap and core defenses (transport, circuits, introduction, queues, and exit) span at least 20 reference windows and either at least <code>max(40, 2 × overlap)</code> windows or ≥100 windows when the full overlap is &lt;100, a companion <b>Core defenses (excl. newer dir)</b> reference row is displayed alongside the overlap row.</p>`
+  +`<p><b>Tor trigger thresholds &amp; reference rate percentiles.</b> The collapsible <b>Thresholds &amp; alert cutoffs</b> disclosure pairs live relay defense settings (from <code>dos_effective_config</code>, <code>tor41339_upstream_policy_value</code>, and compiled Tor <code>0.4.9.x</code> fallback defaults in <code>src/core/or/dos.h</code> and <code>src/core/or/dos.c</code> when unset or inheriting defaults) with fleet-scaled 90th (elevated) and 99th (high) percentile cutoffs in <code>events/s</code>. When <code>HSDir GET/POST</code> is excluded, the Directory cutoff row tracks any currently alerting non-HSDir counter or <code>directory_rejections</code>.</p>`
+  +`<p><b>Incoming OR connection context.</b> In <b>01 Connection floods</b>, the <b>Incoming OR connection traffic (context)</b> table reports total, accepted, and rejected incoming OR attempt rates (<code>attempts/s</code>) alongside open incoming OR connections, paired with each metric’s <code>% of peak</code> and neutral reference percentile (or <code>flat zero</code>). Rejected counts all received OR connections closed by Tor (connection-rate, concurrent-IP, and other OR rejections), so it can slightly exceed the Connection-rate rule headline alone; <code>incoming_connections</code> and <code>open_connections</code> provide traffic context and never trigger DoS alerts.</p>`;
+ return `<section class="text-page"><h2 data-view-heading tabindex="-1">Metrics and percentiles</h2>${release?`<p>Release <code>${escapeHtml(release.id)}</code> · ${downloadLink('manifest.json','Release manifest','methods-manifest')}</p>`:''}<p>${intervalLead} ${summarySentence}</p><h3>Concurrent DoS overview</h3><p>${heroMethodDesc}</p>${heroDetailsHtml}<h3>Headline and historical windows</h3><table><tbody>${hourHeadlineRow}<tr><th>24-hour average</th><td>${headlineDayDesc}</td></tr>${periodRows}</tbody></table><h3>Historical averages &amp; Current 24h</h3><p>${dailyPeriods.map(p=>`<b>${escapeHtml(p.average_label)}</b>`).join(', ')} are unweighted arithmetic means of the measured daily fleet values in each period; missing days are excluded. These means keep fleet totals, while their <b>Current 24h</b> rulers normalize current and historical daily values per reporting relay.</p><p>Each historical ruler compares the current 24-hour average against non-overlapping qualifying daily values ending at or before the reference cutoff (${lagSentence}), keeping historical averages in their neutral color.</p><h3 id="reference" tabindex="-1">18-month reference</h3><p>The reference contains qualifying windows from the prior 18 calendar months, ending at 00:00 UTC on the day before the reference date. Newer metrics use their shorter available record (labeled <b>Reference average (N d / N h)</b> on cards). Dates and sample counts appear below each chart.</p><p>The 18-month average is calculated per reporting relay, then scaled to the current reporting count. Peaks use the fleet total recorded at that time.</p><p>${refSentence}</p><p>Current headline values, percentile labels and markers use the same color. Upper-tail colors start at the 90th percentile when at least 20 reference windows are available (the strongest color requires at least 100 reference windows and a rank at or above the 99th percentile); comparison windows with fewer than 20 daily intervals (such as 7 days) use a neutral short-window marker rather than upper-tail alert colors. Fewer than the minimum configured comparison windows use a muted color${customThresholds.length?` (${customThresholds.join(', ')})`:''}.</p><h3>Percentile and peak</h3><p>A percentile describes position in the reference distribution. A peak describes magnitude in the full retained record. The reference excludes the current 24-hour window, so even the 100th percentile can be below a newer recorded peak.</p><p>${peakSentence}</p><h3>Optional percentile band</h3><p>${bandSentence}</p><p>Each band interval is scaled by that interval’s reporting-relay count. All time applies the current reference to older observations. The band is off by default; enabling it focuses the selected series and expands the axis to include its reference range.</p><h3>${pubHeading}</h3><p>${pubSentence}</p><p>Reference date: <b>${escapeHtml(D.reference_window?.date||'Unavailable')}</b>. ${downloadLink(referenceDocument(D.reference_document),'Download the frozen reference','methods-reference')}.</p><h3>Coverage</h3><p>${covSentence}</p><h3>Dir-spec coarsening</h3><p>${coarseningIntro}</p><ul class="coarsening-list">${coarseningItems}</ul><h3>Relay counts</h3><p>Counts describe contributors to each statistic. Historical counts are daily averages over the same measured days as the metric average. Roles use the last recorded flags within each window; flag groups can overlap. Middle-only means Running with Guard, Exit, HSDir and V2Dir off. Historical counts require an available metric average. Exact role counts require complete flag coverage. With partial flag evidence, ranges include unclassified relays over the same contributing windows; endpoints are rounded outward. Unavailable counts appear as dashes.</p><h3>Tor builds</h3><p><b>Patched Tor</b> means Tor with our additional tor41339 changes; its upstream base version is shown. Build counts describe the ${scopeNoun}. Versions come from running-binary records and direct daemon responses linked to process records.</p><h3>Current DirCache 0 cohort</h3><p><b>Middle (DirCache 0)</b> uses configuration and matching flags for the ${scopeNoun}. This cohort contains ${count(D.dircache_cohort?.configured_nonexit_zero)} non-exit relays: ${count(D.dircache_cohort?.observed_controlport_zero)} observed effective configurations and ${count(D.dircache_cohort?.file_config_fallback_zero)} explicit configuration-file records.</p><p>${downloadLink('data.json','Download values, queries and provenance →','methods-json')}</p></section>`;
 }
 function markup(){return hero()+subNavigation()+(view==='overview'?overview():view==='explorer'?explorer():view==='fixes'?fixes():methods())+'<div class="sr-only" aria-live="polite" data-live-status></div>';}
 function render(){
@@ -2241,7 +2327,7 @@ function startObservatory(browser){
 }
 
 if(typeof module!=='undefined'&&module.exports){
-  module.exports={metricSelectorTokens,createObservatory,startObservatory,parseLocation,preparePlot,prepareHeroPlot,validateTimeRanges,LEGACY_V5_TIME_RANGES,HERO_RANGE_META,HERO_HOURLY_LEFT_RANGES,HERO_DAILY_LEFT_RANGES,TOR_DOS_DEFAULTS,FAMILY_PLAIN_SUMMARIES,isHeroRange,normalizeHeroRange,quantileSorted,calendarWindowStart,periodWindowStart,HOUR,DAY,RESERVED_JSON_KEYS,FORBIDDEN_HOURLY_KEYS,req,isPlainRecord,hasExactKeys,isFiniteNumber,number,ordinal,percentile,niceScale,axisNumber,xAxisTicks};
+  module.exports={metricSelectorTokens,createObservatory,startObservatory,parseLocation,preparePlot,prepareHeroPlot,showCoreBaseline,validateTimeRanges,LEGACY_V5_TIME_RANGES,HERO_RANGE_META,HERO_HOURLY_LEFT_RANGES,HERO_DAILY_LEFT_RANGES,TOR_DOS_DEFAULTS,FAMILY_PLAIN_SUMMARIES,isHeroRange,normalizeHeroRange,quantileSorted,calendarWindowStart,periodWindowStart,HOUR,DAY,RESERVED_JSON_KEYS,FORBIDDEN_HOURLY_KEYS,req,isPlainRecord,hasExactKeys,isFiniteNumber,number,ordinal,percentile,niceScale,axisNumber,xAxisTicks};
 }else{
  if(document.documentElement.dataset.mode!=='live')startObservatory(window);
 }
