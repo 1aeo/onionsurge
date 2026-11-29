@@ -1255,7 +1255,8 @@ function heroThresholdsSection(h,is24h,isNonMidnightDay){
  const dt=isPlainRecord(D.dos_thresholds)&&Array.isArray(D.dos_thresholds.settings)&&D.dos_thresholds.settings.length?D.dos_thresholds:null;
  const fams=h?.familyThresholds||[];
  const hasComposite=!!(h?.rateRank&&(h.rateRank.p90Fleet!=null||h.rateRank.p99Fleet!=null||h.rateRank.n>0));
- const hasOptionB=hasComposite||fams.length>0;
+ const coreVisible=showCoreBaseline(h);
+ const hasOptionB=hasComposite||coreVisible||fams.length>0;
  if(!dt&&!hasOptionB)return '';
  const unitChar=is24h?'h':'d';
  const showUnit=unit=>unit&&!/^(bool|boolean|flag|mode|enum|none|-|—)$/i.test(unit);
@@ -1325,12 +1326,11 @@ function heroThresholdsSection(h,is24h,isNonMidnightDay){
   const fmtCut=(val,n,minN)=>isFiniteNumber(val)?`${number(val)} events/s`:`— (<${count(minN)}${unitChar})`;
   const bRows=[];
   if(hasComposite){
-   const coreVisible=showCoreBaseline(h);
    bRows.push(`<div class="hero-threshold-row"><span class="hero-threshold-key" title="Fleet-scaled composite reference distribution (alert colors trigger at ≥90th / ≥99th midrank percentile).">${heroHsdir?'Composite mitigated &amp; flood rate':'Composite mitigated rate'}</span><span class="hero-threshold-val"><span class="cutoff-elevated">90th: ${escapeHtml(fmtCut(h.rateRank.p90Fleet,h.rateRank.n,20))}</span> · <span class="cutoff-high">99th: ${escapeHtml(fmtCut(h.rateRank.p99Fleet,h.rateRank.n,100))}</span> <span class="threshold-n">(${count(h.rateRank.n)}${unitChar}${coreVisible?' · overlap':''})</span></span></div>`);
-   if(coreVisible){
-    const coreRank=h.coreRateRank;
-    bRows.push(`<div class="hero-threshold-row"><span class="hero-threshold-key" title="Fleet-scaled reference across long-running core defense series (transport, circuits, intro, queues, exit), excluding newer directory/HSDir metrics that shorten the full composite overlap.">Core defenses (excl. newer dir)</span><span class="hero-threshold-val"><span class="cutoff-elevated">90th: ${escapeHtml(fmtCut(coreRank.p90Fleet,coreRank.n,20))}</span> · <span class="cutoff-high">99th: ${escapeHtml(fmtCut(coreRank.p99Fleet,coreRank.n,100))}</span> <span class="threshold-n">(${count(coreRank.n)}${unitChar})</span></span></div>`);
-   }
+  }
+  if(coreVisible){
+   const coreRank=h.coreRateRank;
+   bRows.push(`<div class="hero-threshold-row"><span class="hero-threshold-key" title="Fleet-scaled reference across long-running core defense series (transport, circuits, intro, queues, exit), excluding newer directory/HSDir metrics that shorten the full composite overlap.">Core defenses (excl. newer dir)</span><span class="hero-threshold-val"><span class="cutoff-elevated">90th: ${escapeHtml(fmtCut(coreRank.p90Fleet,coreRank.n,20))}</span> · <span class="cutoff-high">99th: ${escapeHtml(fmtCut(coreRank.p99Fleet,coreRank.n,100))}</span> <span class="threshold-n">(${count(coreRank.n)}${unitChar})</span></span></div>`);
   }
   for(const fam of fams){
    const famLabel=fam.chartId&&fam.chartId!==family(fam.id)?.primary&&fam.chartTitle&&fam.chartTitle!==fam.seriesName

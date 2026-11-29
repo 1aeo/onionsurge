@@ -4217,6 +4217,18 @@ copyCtrl.app.start();
   assert.doesNotMatch(application('?view=overview&hero_range=7d&hero_hsdir=0',a2aDoc).app.markup(),/Core defenses \(excl\. newer dir\)|225d · overlap/);
   assert.equal(ui.showCoreBaseline({rateRank:{n:25},coreRateRank:{n:39}}),false,'39 < max(40, 50) does not trigger Core defenses row');
   assert.equal(ui.showCoreBaseline({rateRank:{n:25},coreRateRank:{n:100}}),true,'n < 100 && core >= 100 triggers Core defenses row');
+  assert.equal(ui.showCoreBaseline({rateRank:{n:0},coreRateRank:{n:225}}),true,'empty overlap rateRank.n === 0 with core >= 40 triggers Core defenses row');
+
+  const zeroOverlapCoreDoc=structuredClone(a2aDoc);
+  for(const c of zeroOverlapCoreDoc.charts)if(c.id==='directory_requests'||c.id==='directory_rejections'){
+   for(const s of c.series){
+    if(s.key==='hs_get')s.history.daily=[[a2aDayEnd,5500,100,1,true]];
+    else s.history.daily=[[a2aDayEnd,0,100,1,true]];
+   }
+  }
+  const zeroOverlapHtml=application('?view=overview&hero_range=7d&hero_hsdir=1',zeroOverlapCoreDoc).app.markup();
+  assert.match(zeroOverlapHtml,/class="hero-threshold-row"><span class="hero-threshold-key"[^>]*>Core defenses \(excl\. newer dir\)<\/span><span class="hero-threshold-val"><span class="cutoff-elevated">90th: [\s\S]*?<span class="threshold-n">\(225d\)<\/span>/);
+  assert.doesNotMatch(zeroOverlapHtml,/Composite mitigated &amp; flood rate/);
 
   // 1B: Excluded-HSDir Directory cutoff row picks alerting non-HSDir counter or directory_rejections fallback.
   const dirCutDoc=structuredClone(fullHeroDoc);
