@@ -8,9 +8,10 @@ button,select { font: inherit; }
 button { cursor: pointer; }
 button,select,a { touch-action: manipulation; }
 article[id]:focus { outline: none; }
+main[id]:focus { outline: none; }
 button:focus-visible,select:focus-visible,a:focus-visible,article[id]:focus-visible { outline: 2px solid var(--green); outline-offset: 4px; }
 .nav,.app-header { background-color: #1e1e1e; border-bottom: 1px solid var(--edge); box-shadow: 0 2px 10px rgba(0, 255, 127, 0.14); position: sticky; top: 0; z-index: 1000; }
-.app-header { margin: 0 calc(-1 * clamp(16px,2.5vw,64px)) 20px; padding: 9px clamp(16px,2.5vw,64px); }
+.app-header { margin: 0 0 20px; padding: 9px clamp(16px,2.5vw,64px); }
 .app-header-inner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 18px; }
 .app-brand { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
 .app-title { color: var(--green); font-size: 20px; line-height: 1.2; margin: 0; }
@@ -372,7 +373,7 @@ footer { margin: auto; border-top: 1px solid var(--edge); padding: 24px clamp(16
 }
 @media(max-width:600px) {
   main { padding: 0 14px 40px; }
-  .app-header { margin: 0 -14px 16px; padding: 9px 14px; }
+  .app-header { margin: 0 0 16px; padding: 9px 14px; }
   .app-header-inner { gap: 6px 12px; }
   .explorer-heading,footer,footer>a,footer>span { display: block; }
   .snapshot { text-align: left; }

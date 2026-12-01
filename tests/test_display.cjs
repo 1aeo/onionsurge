@@ -1865,7 +1865,8 @@ assert.equal(ui.heroRangeFor('all', v6Data.time_ranges, false), 'all');
 assert.equal(ui.heroRangeFor('24h', v7Data.time_ranges, false), '7d');
 assert.equal(ui.heroRangeFor('24h', v7Data.time_ranges, true), '24h');
 assert.equal(ui.heroRangeFor('3mo', v7Data.time_ranges, true), '3mo');
-assert.equal(ui.heroRangeFor('unknown', v7Data.time_ranges, true), '7d');
+assert.equal(ui.heroRangeFor('unknown', v7Data.time_ranges, true), '24h');
+assert.equal(ui.heroRangeFor('unknown', v7Data.time_ranges, false), '7d');
 
 const heroDefault=application('?view=overview',v6Data);
 heroDefault.app.start();
@@ -4355,9 +4356,92 @@ copyCtrl.app.start();
   assert.equal((fixesPageHtml.match(/class="status-badge status-open">Open<\/span>/g)||[]).length,4);
   for(const phrase of ['Current flood status banner','Localized activity','Elevated flood activity','Active surge','Severe surge','24h alert',
    'Composite overlap vs Core defenses reference','Core defenses (excl. newer dir)','Tor trigger thresholds &amp; reference rate percentiles',
-   'dos_effective_config','tor41339_upstream_policy_value','0.4.9.x','Incoming OR connection context']){
+   'dos_effective_config','tor41339_upstream_policy_value','0.4.9.x','Incoming OR connection context','Evidence explorer']){
    assert.ok(v7MethodsHtml.includes(phrase),`methods() documents ${phrase}`);
   }
+
+  // 17. CodeRabbit PR #16 review fixes: window unit/count precedence, legacy hero_range=all unit fallback,
+  // history requestedRange preservation, no-op click guard, retained exit check, openConnections gap/population, and #main skip target after header.
+  const customWinDoc=structuredClone(v6Data);
+  const baseP=customWinDoc.time_ranges.periods;
+  customWinDoc.time_ranges={
+   version:1,default_range:'30d',legacy_aliases:{},card_slots:{fallback_dynamic:'1mo',fixed:['6mo','archive']},
+   periods:[
+    {...structuredClone(baseP[0]),id:'30d',summary_key:'thirty_days',export_suffix:'30d',label:'30 days',average_label:'Last 30 days average',plot_label:'Last 30 days',window:{unit:'days',count:30,comparison_lag_days:1}},
+    {...structuredClone(baseP[1]),id:'1mo',summary_key:'two_months',export_suffix:'2mo',label:'2 months',average_label:'Last 2 months average',plot_label:'Last 2 months',window:{unit:'months',count:2,comparison_lag_days:0}},
+    {...structuredClone(baseP[2]),id:'6mo'},
+    {...structuredClone(baseP[0]),id:'all',summary_key:'fourteen_days',export_suffix:'14d',label:'14 days',average_label:'Last 14 days average',plot_label:'Last 14 days',window:{unit:'days',count:14,comparison_lag_days:0}},
+    {...structuredClone(baseP.at(-1)),id:'archive'},
+   ],
+  };
+  for(const c of customWinDoc.charts)for(const s of c.series){
+   s.historical_averages={thirty_days:structuredClone(s.historical_averages.one_month),two_months:structuredClone(s.historical_averages.six_months),six_months:structuredClone(s.historical_averages.six_months),fourteen_days:structuredClone(s.historical_averages.seven_days),all_time:structuredClone(s.historical_averages.all_time)};
+   if(s.relay_counts)s.relay_counts={day:s.relay_counts.day,thirty_days:s.relay_counts.one_month,two_months:s.relay_counts.six_months,six_months:s.relay_counts.six_months,fourteen_days:s.relay_counts.seven_days,all_time:s.relay_counts.all_time};
+  }
+  const win30State=ui.parseLocation(customWinDoc,'?view=overview&range=30d');
+  assert.equal(win30State.heroRange,'30d');
+  const prep30=ui.prepareHeroPlot(customWinDoc,'30d',false);
+  assert.equal(prep30.range,'30d');
+  assert.equal(prep30.times.length,30);
+  const custom2moHtml=application('?view=overview&range=1mo',customWinDoc).app.markup();
+  assert.match(custom2moHtml,/<b>Last 2 months<\/b>/);
+  assert.equal(ui.parseLocation(customWinDoc,'?hero_range=all').range,'archive','legacy hero_range=all picks all_time unit even when id=all exists');
+  const heroAllCtrl=application('?view=overview&hero_range=all',customWinDoc,'1',releaseContext(customWinDoc,'hall-1',()=>customWinDoc.end));
+  heroAllCtrl.app.start();
+  assert.equal(heroAllCtrl.app.getState().range,'archive');
+  assert.equal(new URLSearchParams(heroAllCtrl.app.url('methods').slice(1)).get('range'),'archive','legacy hero_range=all serializes all_time id across history navigation');
+  heroAllCtrl.app.replaceRelease(structuredClone(customWinDoc),releaseContext(customWinDoc,'hall-2',()=>customWinDoc.end));
+  assert.equal(heroAllCtrl.app.getState().range,'archive','replaceRelease keeps legacy hero_range=all on all_time period');
+  assert.equal(ui.parseLocation(customWinDoc,'?range=all').range,'all','explicit range=all preserves period with id=all');
+
+  const noAllAliasDoc=structuredClone(archiveDailyDoc);
+  const noAllState=ui.parseLocation(noAllAliasDoc,'?range=all');
+  assert.equal(noAllState.range,'archive','initial load maps missing range=all identically to replaceRelease');
+  const noAllCtrl=application('?view=overview&range=all',noAllAliasDoc,'1',releaseContext(noAllAliasDoc,'noall-1',()=>noAllAliasDoc.end));
+  noAllCtrl.app.start();
+  assert.equal(noAllCtrl.app.getState().range,'archive');
+  noAllCtrl.app.replaceRelease(structuredClone(noAllAliasDoc),releaseContext(noAllAliasDoc,'noall-2',()=>noAllAliasDoc.end));
+  assert.equal(noAllCtrl.app.getState().range,'archive');
+
+  // Pending requestedRange=24h survives no-op fallback click and Methods round-trip before hourly upgrade.
+  const navHistCtrl=application('?view=overview&hero_range=24h',v6Data,'1',v6Rel);
+  navHistCtrl.app.start();
+  click(navHistCtrl,'[data-all-range]',{allRange:'1mo'}); // no-op click on active fallback 1mo
+  click(navHistCtrl,'[data-view="methods"]');
+  assert.equal(new URLSearchParams(navHistCtrl.browser.location.search).get('range'),'24h','Methods history entry keeps pending 24h request');
+  click(navHistCtrl,'[data-view="overview"]');
+  navHistCtrl.back();
+  assert.equal(navHistCtrl.app.getState().view,'methods');
+  navHistCtrl.app.replaceRelease(v7NonMidnight,v7Rel);
+  assert.equal(navHistCtrl.app.getState().range,'24h','hourly upgrade after history round-trip restores 24h');
+
+  // Old nonzero exit history prevents false zero-across-retained-history collapse.
+  const histExitDoc=structuredClone(zeroExitDoc);
+  chart('exit_stream_rejections',histExitDoc).series[0].history.daily[0][1]=42;
+  const histExitCard=application('?view=overview',histExitDoc).app.markup().match(/<article id="family-exit"[\s\S]*?<\/article>/)[0];
+  assert.doesNotMatch(histExitCard,/family-inactive-row/);
+
+  // Optional openConnections gap hatching & population inclusion in relayRangeByTime.
+  const gapOpenDoc=structuredClone(fullHeroDoc);
+  const ocGapSer=chart('open_connections',gapOpenDoc).series[0];
+  ocGapSer.values[20][1]=null;
+  ocGapSer.hourly_relays[20][1]=0;
+  ocGapSer.values[21][1]=12000;
+  ocGapSer.hourly_relays[21][1]=312;
+  ocGapSer.hourly_expected_relays[21][1]=312;
+  const prepGapOpen=ui.prepareHeroPlot(gapOpenDoc,'24h',true);
+  assert.equal(prepGapOpen.gauges.openConnections.missing[20],true);
+  assert.equal(prepGapOpen.hasAnyMissing,true);
+  assert.equal(prepGapOpen.relayRangeByTime.get(ocGapSer.values[21][0])[1],312,'openConnections population expands upper bound of relayRangeByTime');
+  const gapPlotEl=element(800);
+  application('?view=overview',gapOpenDoc).app.drawHero(gapPlotEl,'24h','linear',true);
+  assert.match(gapPlotEl.innerHTML,/fill="url\(#hero-missing-24h-l-1\)" opacity="\.45"/);
+
+  // Skip target #main follows .app-header in rendered app and wraps chart loading in index.html.
+  const skipHtml=v7Overview.app.markup();
+  assert.ok(skipHtml.indexOf('<header class="app-header') < skipHtml.indexOf('<main id="main"'),'#main skip target starts after .app-header');
+  const latestHtml=fs.readFileSync(path.join(__dirname,'..','site','index.html'),'utf8');
+  assert.match(latestHtml,/href="#main"[\s\S]*<div id="app"><main id="main" tabindex="-1">/);
  }finally{
   globalThis.setTimeout=origSetTimeout;
  }

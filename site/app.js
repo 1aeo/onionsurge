@@ -282,19 +282,39 @@ const HERO_HOURLY_LEFT_RANGES=Object.freeze(['24h','7d','1mo','3mo','6mo','12mo'
 const HERO_DAILY_LEFT_RANGES=Object.freeze(['7d','1mo','3mo','6mo','12mo']);
 const isHeroRange=r=>typeof r==='string'&&Object.hasOwn(HERO_RANGE_META,r);
 const normalizeHeroRange=(r,hasHours)=>isHeroRange(r)?(r==='24h'&&!hasHours?'7d':r):(hasHours?'24h':'7d');
-function heroRangeFor(rangeId,timeRanges,hasHours){
- const period=timeRanges?.periods?.find(p=>p.id===rangeId);
- if(period?.window?.unit==='all_time')return 'all';
- if(isHeroRange(rangeId))return normalizeHeroRange(rangeId,hasHours);
- if(period?.window?.unit==='hours')return hasHours?'24h':'7d';
- if(period?.window?.unit==='months'&&Number.isInteger(period.window.count)){
-  const key=`${period.window.count}mo`;
-  if(Object.hasOwn(HERO_RANGE_META,key))return key;
+function heroWindowSpec(rangeOrPeriod,timeRanges,hasHours){
+ const period=isPlainRecord(rangeOrPeriod)&&isPlainRecord(rangeOrPeriod.window)?rangeOrPeriod:timeRanges?.periods?.find(p=>p.id===rangeOrPeriod);
+ if(period?.window){
+  const {unit,count:cnt}=period.window;
+  if(unit==='all_time')return {key:'all',title:'All time',unit:'all_time',count:null,months:null};
+  if(unit==='hours')return hasHours?{key:'24h',title:'Last 24 hours',unit:'hours',count:24,months:null}:{key:'7d',title:'Last 7 days',unit:'days',count:7,months:null};
+  if(unit==='days'&&Number.isInteger(cnt)&&cnt>0)return {key:`${cnt}d`,title:`Last ${wholeFormat.format(cnt)} days`,unit:'days',count:cnt,months:null};
+  if(unit==='months'&&Number.isInteger(cnt)&&cnt>0)return {key:`${cnt}mo`,title:`Last ${wholeFormat.format(cnt)} ${cnt===1?'month':'months'}`,unit:'months',count:cnt,months:cnt};
  }
- return '7d';
+ const rawMatch=typeof rangeOrPeriod==='string'?rangeOrPeriod.match(/^(\d+)(d|mo)$/):null;
+ if(rawMatch&&!isHeroRange(rangeOrPeriod)){
+  const cnt=Number(rawMatch[1]);
+  if(Number.isInteger(cnt)&&cnt>0){
+   if(rawMatch[2]==='d')return {key:`${cnt}d`,title:`Last ${wholeFormat.format(cnt)} days`,unit:'days',count:cnt,months:null};
+   return {key:`${cnt}mo`,title:`Last ${wholeFormat.format(cnt)} ${cnt===1?'month':'months'}`,unit:'months',count:cnt,months:cnt};
+  }
+ }
+ const norm=normalizeHeroRange(rangeOrPeriod,hasHours),meta=HERO_RANGE_META[norm];
+ return {key:norm,title:meta.title,unit:norm==='all'?'all_time':norm==='24h'?'hours':meta.months!=null?'months':'days',count:norm==='24h'?24:norm==='7d'?7:meta.months,months:meta.months};
+}
+const heroRangeFor=(rangeId,timeRanges,hasHours)=>heroWindowSpec(rangeId,timeRanges,hasHours).key;
+function resolveRequestedRange(requested,timeRanges){
+ if(typeof requested!=='string'||!requested)return timeRanges.default_range;
+ if(timeRanges.periods.some(p=>p.id===requested))return requested;
+ if(Object.hasOwn(timeRanges.legacy_aliases,requested)){
+  const alias=timeRanges.legacy_aliases[requested];
+  if(timeRanges.periods.some(p=>p.id===alias))return alias;
+ }
+ if(requested==='all')return timeRanges.periods.find(p=>p.window.unit==='all_time')?.id||timeRanges.default_range;
+ return timeRanges.default_range;
 }
 function parseLocation(data,search='',hash='',defaultDesign='1'){
- const timeRanges=resolveTimeRanges(data),periodIds=new Set(timeRanges.periods.map(p=>p.id));
+ const timeRanges=resolveTimeRanges(data);
  const allTimeId=timeRanges.periods.find(p=>p.window.unit==='all_time').id,params=new URLSearchParams(search);
  const hasHours=hasHourPayload(data),reqHero=params.get('hero_range');
  const fragment=hash.startsWith('#')?hash.slice(1):hash;
@@ -308,9 +328,10 @@ function parseLocation(data,search='',hash='',defaultDesign='1'){
  const selectedChart=data.charts.find(c=>c.id===requestedChart)||data.charts.find(c=>c.id===selectedFamily.primary);
  selectedFamily=data.families.find(f=>f.id===selectedChart.family_id);
  const hasRangeParam=params.has('range');
- const rawRange=hasRangeParam?params.get('range'):reqHero;
- const aliased=rawRange!=null&&Object.hasOwn(timeRanges.legacy_aliases,rawRange)?timeRanges.legacy_aliases[rawRange]:rawRange;
- const range=periodIds.has(aliased)?aliased:(!hasRangeParam&&reqHero==='all')||legacyAll||defaultAll?allTimeId:timeRanges.default_range;
+ const range=hasRangeParam?resolveRequestedRange(params.get('range'),timeRanges)
+  :!hasRangeParam&&reqHero==='all'?allTimeId
+  :!hasRangeParam&&reqHero!=null?resolveRequestedRange(reqHero,timeRanges)
+  :legacyAll||defaultAll?allTimeId:timeRanges.default_range;
  const wantedSeries=params.get('series');
  const selectedSeries=wantedSeries?selectedChart.series.find(s=>s.key===wantedSeries):null;
  return {
@@ -360,8 +381,8 @@ function midrankPercentile(val,sorted,inBase=false){
 
 function prepareHeroPlot(D,heroRange=null,includeHsdir=true,cachedSeries=null){
  if(!D||!Array.isArray(D.charts)||!Array.isArray(D.families))return null;
- const r=normalizeHeroRange(heroRange,hasHourPayload(D)),meta=HERO_RANGE_META[r];
- const win=r==='24h'?HOUR:DAY,modePrefix=win===HOUR?'h:':'d:',refPeriod=win===HOUR?'hour':'day';
+ const winSpec=heroWindowSpec(heroRange,D.time_ranges,hasHourPayload(D)),r=winSpec.key;
+ const win=winSpec.unit==='hours'?HOUR:DAY,modePrefix=win===HOUR?'h:':'d:',refPeriod=win===HOUR?'hour':'day';
  const chartsById=new Map();
  for(const c of D.charts)if(c&&typeof c.id==='string')chartsById.set(c.id,c);
  let rawEnd=validTime(D.end)?D.end:-Infinity;
@@ -497,7 +518,7 @@ function prepareHeroPlot(D,heroRange=null,includeHsdir=true,cachedSeries=null){
   incomingConnections={total:resolveInc('total'),accepted:resolveInc('accepted'),rejected:resolveInc('rejected')};
  }
  if(!Number.isFinite(earliestTs))return null;
- const start=r==='all'?earliestTs-DAY:meta.months!==null?calendarWindowStart(end,meta.months):end-(r==='24h'?DAY:7*DAY);
+ const start=winSpec.unit==='all_time'?earliestTs-DAY:winSpec.unit==='months'?calendarWindowStart(end,winSpec.count):winSpec.unit==='hours'?end-DAY:end-winSpec.count*DAY;
  if(!validTime(start)||!validTime(end)||end<=start||(end-start)/win>MAX_PLOT_INTERVALS)return null;
  const times=[];
  for(let t=start+win;t<=end;t+=win)times.push(t);
@@ -540,7 +561,8 @@ function prepareHeroPlot(D,heroRange=null,includeHsdir=true,cachedSeries=null){
   if(openConnections){
    const v=openConnections.idx?openConnections.idx.values.get(t)??null:null;
    openConnections.values.push(v);openConnections.missing.push(v==null);
-   if(v!=null)hasAnyMeasured=true;
+   if(v!=null){hasAnyMeasured=true;notePop(t,openConnections.idx.populations.get(t));}
+   else hasMissingGauge=true;
   }
   if(incomingConnections){
    for(const item of [incomingConnections.total,incomingConnections.accepted,incomingConnections.rejected]){
@@ -906,7 +928,11 @@ function createObservatory(data,browser,initialRelease=null){
   const raw=params.has('range')?params.get('range'):params.get('hero_range');
   return raw||null;
  };
- let requestedRange=parseRequestedRange(location.search);
+ const isRequestedHeroAll=search=>{
+  const params=new URLSearchParams(search);
+  return !params.has('range')&&params.get('hero_range')==='all';
+ };
+ let requestedRange=parseRequestedRange(location.search),requestedHeroAll=isRequestedHeroAll(location.search);
  let plotCache=new WeakMap(),heroCache=new Map(),urlCache=null,lastHeaderH=null,touchPlot=null,thresholdsOpen=false;
  const plotMeta=new WeakMap(),copyTimers=new WeakMap(),copyRequests=new WeakMap();
 const chartCache=c=>{let cache=plotCache.get(c);if(!cache){cache=new Map();plotCache.set(c,cache);}return cache;};
@@ -945,10 +971,12 @@ function headlineUnit(c,s){
 }
 const metricSubtitle=(c,r)=>metricSelectorTokens(c,plotted(c,r)).map(tokens=>`<code class="metric-selector">${tokens.map(token=>
  (token.highlight?`<span class="metric-selector-value">${escapeHtml(token.text)}</span>`:escapeHtml(token.text))+(token.breakAfter?'<wbr>':'')).join('')}</code>`).join('');
-function url(v,r=range,f=familyId,c=chartId,sKey){
- const cacheable=urlCache&&sKey===undefined&&r===range&&f===familyId&&c===chartId;
+function url(v,r=null,f=familyId,c=chartId,sKey){
+ const allTimeId=timeRanges.periods.find(p=>p.window.unit==='all_time')?.id||range;
+ const explicitRange=r!==null,resolvedRange=explicitRange?r:(requestedHeroAll?allTimeId:(requestedRange||range));
+ const cacheable=urlCache&&!explicitRange&&sKey===undefined&&f===familyId&&c===chartId;
  if(cacheable&&urlCache.has(v))return urlCache.get(v);
- const p=new URLSearchParams({view:v,range:r,family:f,chart:c});
+ const p=new URLSearchParams({view:v,range:resolvedRange,family:f,chart:c});
  const wantedSeries=sKey!==undefined?sKey:(c===chartId?seriesKey:null);
  const targetChart=chart(c);
  if(wantedSeries&&targetChart?.series?.some(s=>s.key===wantedSeries))p.set('series',wantedSeries);
@@ -959,7 +987,7 @@ function url(v,r=range,f=familyId,c=chartId,sKey){
  if(cacheable)urlCache.set(v,out);
  return out;
 }
-const remember=()=>{try{window.history.pushState(null,'',url(view,range,familyId,chartId));return true;}catch{window.location.assign(url(view,range,familyId,chartId));return false;}};
+const remember=()=>{try{window.history.pushState(null,'',url(view,null,familyId,chartId));return true;}catch{window.location.assign(url(view,null,familyId,chartId));return false;}};
 const focusDestination=(selector='[data-view-heading]')=>{
  const matches=document.querySelectorAll?.(selector);
  const target=matches?.length?[...matches].find(el=>el.offsetParent!==null)||matches[0]:$(selector);
@@ -982,10 +1010,10 @@ function updateHeaderOffset(){
  if(isFiniteNumber(h)&&h>=0&&h!==lastHeaderH){lastHeaderH=h;document.documentElement?.style?.setProperty?.('--header-offset',`${h+16}px`);}
 }
 const closeNavigation=()=>{$('.nav-links')?.classList?.remove?.('show');$('.nav-toggle')?.setAttribute?.('aria-expanded','false');updateHeaderOffset();};
-function setView(v,r=range,f=familyId,c=chartId,focusSelector,sKey){
+function setView(v,r=null,f=familyId,c=chartId,focusSelector,sKey){
  if(chartId!==c||sKey!==undefined){seriesKey=sKey||null;bandEnabled=false;}
- if(r!==range)requestedRange=r;
- view=v;familyId=f;chartId=c;range=r;heroRange=heroRangeFor(range,timeRanges,isHourlyRelease());
+ if(r!==null&&r!==range){requestedRange=r;requestedHeroAll=false;range=r;}
+ view=v;familyId=f;chartId=c;heroRange=heroRangeFor(periodFor(range)||range,timeRanges,isHourlyRelease());
  if(!remember())return false;
  if(view!=='overview')thresholdsOpen=false;
  render();closeNavigation();window.scrollTo?.(0,0);focusDestination(focusSelector);return true;
@@ -1026,7 +1054,7 @@ function replaceRelease(nextData,nextRelease){
  const appEl=$('#app');
  const curTh=view==='overview'?$('[data-hero-thresholds]'):null;
  if(curTh)thresholdsOpen=typeof curTh.open==='boolean'?curTh.open:curTh.hasAttribute('open');
- const before={D,release,timeRanges,periodMap,charts,families,range,familyId,chartId,seriesKey,bandEnabled,heroRange,requestedRange,thresholdsOpen,plotCache,heroCache,html:appEl.innerHTML};
+ const before={D,release,timeRanges,periodMap,charts,families,range,familyId,chartId,seriesKey,bandEnabled,heroRange,requestedRange,requestedHeroAll,thresholdsOpen,plotCache,heroCache,html:appEl.innerHTML};
  const active=document.activeElement,hadAppFocus=!!appEl.contains?.(active);
  const focus=hadAppFocus?FOCUS_ATTRS.filter(name=>active.hasAttribute(name)).map(name=>[name,active.getAttribute(name)]):[];
  const matchInApp=node=>(!appEl.contains||appEl.contains(node))&&focus.every(([key,value])=>node.getAttribute(key)===value);
@@ -1047,25 +1075,18 @@ function replaceRelease(nextData,nextRelease){
   D=nextData;release=nextRelease;plotCache=new WeakMap();heroCache=new Map();
   const prevDefault=timeRanges.default_range;
   timeRanges=resolveTimeRanges(D);periodMap=new Map(timeRanges.periods.map(p=>[p.id,p]));
-  if(requestedRange!==null){
-   if(periodMap.has(requestedRange))range=requestedRange;
-   else if(Object.hasOwn(timeRanges.legacy_aliases,requestedRange)&&periodMap.has(timeRanges.legacy_aliases[requestedRange]))range=timeRanges.legacy_aliases[requestedRange];
-   else if(requestedRange==='all')range=timeRanges.periods.find(p=>p.window.unit==='all_time')?.id||timeRanges.default_range;
-   else range=timeRanges.default_range;
-  }else if(range===prevDefault){
-   range=timeRanges.default_range;
-  }else if(!periodMap.has(range)){
-   const aliased=Object.hasOwn(timeRanges.legacy_aliases,range)?timeRanges.legacy_aliases[range]:null;
-   range=aliased&&periodMap.has(aliased)?aliased:timeRanges.default_range;
-  }
-  heroRange=heroRangeFor(range,timeRanges,isHourlyRelease());
+  if(requestedHeroAll)range=timeRanges.periods.find(p=>p.window.unit==='all_time')?.id||timeRanges.default_range;
+  else if(requestedRange!==null)range=resolveRequestedRange(requestedRange,timeRanges);
+  else if(range===prevDefault)range=timeRanges.default_range;
+  else if(!periodMap.has(range))range=resolveRequestedRange(range,timeRanges);
+  heroRange=heroRangeFor(periodFor(range)||range,timeRanges,isHourlyRelease());
   charts=new Map(D.charts.map(c=>[c.id,c]));families=new Map(D.families.map(f=>[f.id,f]));
   if(!charts.has(chartId)){chartId=(families.get(familyId)||D.families[0]).primary;seriesKey=null;bandEnabled=false;}
   familyId=chart(chartId).family_id;
   if(seriesKey&&!chart(chartId).series.some(series=>series.key===seriesKey))seriesKey=null;
   render();restorePosition();
  }catch(error){
-  ({D,release,timeRanges,periodMap,charts,families,range,familyId,chartId,seriesKey,bandEnabled,heroRange,requestedRange,thresholdsOpen,plotCache,heroCache}=before);
+  ({D,release,timeRanges,periodMap,charts,families,range,familyId,chartId,seriesKey,bandEnabled,heroRange,requestedRange,requestedHeroAll,thresholdsOpen,plotCache,heroCache}=before);
   try{render();}catch{appEl.innerHTML=before.html;}
   restorePosition();throw error;
  }
@@ -1244,14 +1265,15 @@ const coverageQuery=(c,r=range)=>isHourRange(r)?c.quality_query:(c.history_queri
 const headlineQuery=c=>c.history_queries?.current24?.value||null;
 const controlGroup=(lbl,aria,attr,cur,opts,cls='')=>`<div class="control-group${cls?' '+cls:''}"><span>${lbl}</span><div class="range-control" role="group" aria-label="${aria}">${opts.map(([v,t])=>`<button ${attr}="${escapeHtml(v)}" class="${cur===v?'active':''}" aria-pressed="${cur===v}">${escapeHtml(t)}</button>`).join('')}</div></div>`;
 function heroPlotData(r=heroRange,includeHsdir=heroHsdir){
- const key='r:'+r+':'+(includeHsdir?'1':'0');
+ const winSpec=heroWindowSpec(r,timeRanges,isHourlyRelease());
+ const key='r:'+winSpec.key+':'+(includeHsdir?'1':'0');
  if(heroCache.has(key))return heroCache.get(key);
  const result=prepareHeroPlot(D,r,includeHsdir,heroCache);
  heroCache.set(key,result);
  return result;
 }
 function heroPlotLabel(r=heroRange,hasData=true,scaleMode=heroScale){
- const label=HERO_RANGE_META[r]?.title||'Last 7 days';
+ const label=heroWindowSpec(r,timeRanges,isHourlyRelease()).title;
  return `Concurrent DoS activity; ${label}; ${scaleMode==='symlog'?'symlog':'linear'} scale`+(hasData?'. Use arrow keys to inspect intervals.':'; No retained samples available for this chart.');
 }
 function summarizeFleetBuilds(){
@@ -1518,11 +1540,15 @@ function heroThresholdsSection(h,is24h,isNonMidnightDay){
  return `<details class="hero-thresholds" data-hero-thresholds${thresholdsOpen?' open':''} aria-label="DoS thresholds and reference rate percentiles"><summary class="hero-thresholds-summary" data-focus-key="hero-thresholds-summary"><span class="hero-thresholds-summary-label">Thresholds &amp; alert cutoffs</span>${summaryLine?`<span class="hero-thresholds-summary-line">${escapeHtml(summaryLine)}</span>`:''}<span class="hero-thresholds-summary-toggle">${escapeHtml(toggleText)}</span></summary><div class="hero-thresholds-grid${optionAHtml&&optionBHtml?'':' single-col'}">${optionAHtml}${optionBHtml}</div></details>`;
 }
 function heroCard(){
- const isHourly=isHourlyRelease(),isAll=heroRange==='all';
- const leftRange=isAll?null:normalizeHeroRange(heroRange,isHourly),isLeftHourly=leftRange==='24h';
- const hLeft=isAll?null:heroPlotData(leftRange,heroHsdir),hAll=heroPlotData('all',heroHsdir);
+ const isHourly=isHourlyRelease(),activePeriod=periodFor(range),isAll=heroRange==='all'||activePeriod?.window?.unit==='all_time';
+ const allTimeId=timeRanges.periods.find(p=>p.window.unit==='all_time')?.id||'all';
+ const leftSpec=isAll?null:heroWindowSpec(activePeriod||heroRange,timeRanges,isHourly);
+ const leftRange=isAll?null:leftSpec.key,leftArg=isAll?null:(activePeriod||leftRange),isLeftHourly=leftSpec?.unit==='hours';
+ const hLeft=isAll?null:heroPlotData(leftArg,heroHsdir),hAll=heroPlotData(allTimeId,heroHsdir);
  const isLiveHourly=isHourly;
- const hLive=isHourly?(leftRange==='24h'?hLeft:heroPlotData('24h',heroHsdir)):(leftRange==='7d'?hLeft:(heroPlotData('7d',heroHsdir)||hAll));
+ const hLive=isHourly
+  ?(leftSpec?.unit==='hours'?hLeft:heroPlotData({window:{unit:'hours',count:24}},heroHsdir))
+  :(leftSpec?.unit==='days'&&leftSpec?.count===7?hLeft:(heroPlotData({window:{unit:'days',count:7}},heroHsdir)||hAll));
  const last=hLive?hLive.times.length-1:-1;
  const isNonMidnightDay=!isLiveHourly&&validTime(D.end)&&(hLive?hLive.end!==D.end:D.end%DAY!==0);
  const total=last>=0?hLive.totals[last]:null,latestPartial=last>=0&&hLive.partialRates[last];
@@ -1730,20 +1756,19 @@ function heroCard(){
  const thresholdsHtml=heroThresholdsSection(hLive,isLiveHourly,isNonMidnightDay);
  const hourSpan=hp=>{if(!hp?.times?.length)return '';const s=hp.start,e=hp.end,sd=date(s),ed=date(e);return sd===ed?`${sd} ${time(s)}–${time(e)}`:`${sd} ${time(s)}–${ed} ${time(e)}`;};
  const daySpan=hp=>hp?.times?.length?(hp.times.length===1?date(hp.start):`${date(hp.start)}–${date(hp.end-DAY)}`):'';
- const heroPanel=(r,title,hp,sub,unitLbl)=>{
+ const heroPanel=(r,title,hp,sub,unitLbl,plotArg=r)=>{
   const meta=hp?.times?.length?`${count(hp.times.length)} × ${unitLbl}`:'No retained samples';
   const panelCls='hero-panel'+(heroRange===r?' active':'')+(r===leftRange?' desktop-left':'')+(r==='all'?' desktop-right':'');
-  return `<div class="${panelCls}" data-hero-panel="${r}"><div class="hero-panel-head"><span class="hero-panel-title"><b>${title}</b>${sub?` <small>(${escapeHtml(sub)})</small>`:''}</span><span class="hero-panel-meta">${meta}</span></div><div class="plot-wrap hero-plot-wrap" data-hero-plot="concurrent_dos_${r}" data-hero-plot-range="${r}" tabindex="0" role="img" aria-label="${escapeHtml(heroPlotLabel(r,!!hp,heroScale))}"></div></div>`;
+  return `<div class="${panelCls}" data-hero-panel="${escapeHtml(r)}"><div class="hero-panel-head"><span class="hero-panel-title"><b>${title}</b>${sub?` <small>(${escapeHtml(sub)})</small>`:''}</span><span class="hero-panel-meta">${meta}</span></div><div class="plot-wrap hero-plot-wrap" data-hero-plot="concurrent_dos_${escapeHtml(r)}" data-hero-plot-range="${escapeHtml(plotArg)}" tabindex="0" role="img" aria-label="${escapeHtml(heroPlotLabel(plotArg,!!hp,heroScale))}"></div></div>`;
  };
  const sAll=daySpan(hAll),allDays=hAll?.times?.length?`${count(hAll.times.length)}d${sAll?' · '+sAll:''}`:sAll;
  let panels;
  if(isAll){
-  panels=`<div class="hero-panels hero-panels-single">${heroPanel('all',HERO_RANGE_META.all.title,hAll,allDays,'24h')}</div>`;
+  panels=`<div class="hero-panels hero-panels-single">${heroPanel('all',HERO_RANGE_META.all.title,hAll,allDays,'24h',allTimeId)}</div>`;
  }else{
-  const leftMeta=HERO_RANGE_META[leftRange];
   const leftSpan=isLeftHourly?hourSpan(hLeft):daySpan(hLeft);
   const leftSub=isLeftHourly?(leftSpan?`${leftSpan} · 1h UTC`:'1h UTC'):(leftSpan?`${leftSpan} · 24h UTC`:'24h UTC');
-  panels=`<div class="hero-panels">${heroPanel(leftRange,leftMeta.title,hLeft,leftSub,isLeftHourly?'1h':'24h')}${heroPanel('all',HERO_RANGE_META.all.title,hAll,allDays,'24h')}</div>`;
+  panels=`<div class="hero-panels">${heroPanel(leftRange,leftSpec.title,hLeft,leftSub,isLeftHourly?'1h':'24h',activePeriod?.id||leftRange)}${heroPanel('all',HERO_RANGE_META.all.title,hAll,allDays,'24h',allTimeId)}</div>`;
  }
  const hasPartial=!!(hLeft?.hasPartialRate||hAll?.hasPartialRate),hasMissing=!!(hLeft?.hasAnyMissing||hAll?.hasAnyMissing);
  const vecLegend=((hLeft||hAll||hLive)?.vectors||[]).map(v=>`<span><i style="background:${seriesColor(v.color)}"></i>${escapeHtml(v.label)}</span>`).join('');
@@ -1948,7 +1973,15 @@ function incomingSummaryLine(f,r){
 function card(c,f,r){
  const s=primary(c);
  const refKind=isHourRange(r)&&isHourlyRelease()?'hour':'day';
- const isZeroExit=f.id==='exit'&&D.flags?.Exit===0&&c.series.every(item=>item.reference?.[refKind]?.flat_zero===true);
+ const hasPositiveRetained=f.id==='exit'&&D.flags?.Exit===0&&c.series.some(item=>{
+  if((item.current?.hour?.value??0)>0||(item.current?.day?.value??0)>0)return true;
+  if((item.peaks?.hour?.fleet_peak??0)>0||(item.peaks?.day?.fleet_peak??0)>0)return true;
+  for(const row of item.values||[])if(isFiniteNumber(row?.[1])&&row[1]>0)return true;
+  for(const row of item.history?.sampled_hour||[])if(isFiniteNumber(row?.[1])&&row[1]>0)return true;
+  for(const row of item.history?.daily||[])if(isFiniteNumber(row?.[1])&&row[1]>0)return true;
+  return false;
+ });
+ const isZeroExit=f.id==='exit'&&D.flags?.Exit===0&&!hasPositiveRetained&&c.series.every(item=>item.reference?.[refKind]?.flat_zero===true);
  if(isZeroExit){
   return `<article id="family-${escapeHtml(f.id)}" class="chart-card family-inactive-row" data-family-range="${escapeHtml(r)}" tabindex="-1"><div class="family-inactive-main"><span class="family-label">${escapeHtml(f.icon)} · ${escapeHtml(f.title)}</span><span class="family-inactive-note">0 Exit relays · exit stream rejections remain zero across retained history</span></div><a class="family-inactive-link" href="${url('explorer',r,f.id,c.id)}" data-explore="${escapeHtml(f.id)}" data-chart="${escapeHtml(c.id)}" data-range="${escapeHtml(r)}">Explore ${escapeHtml(f.title)} →</a></article>`;
  }
@@ -2066,10 +2099,10 @@ function methods(){
  const heroDetailsHtml=`<p><b>Current flood status banner.</b> The status badge combines reference percentile rank with share of retained fleet peak along a five-step ladder: <b>Quiet</b> (all active families and the composite rate below the 90th percentile; <b>Alert status unavailable</b> or <b>Unavailable</b> when fewer than 20 reference windows or no measurements exist), <b>Localized activity</b> (≥90th pct family alerts with peak share &lt;5%, neutral composite rate, and fewer than 2 families ≥2% of peak), <b>Elevated flood activity</b> (≥90th pct activity at ≥5% of peak, ≥2 families ≥2% of peak, or ≥99th pct activity &lt;25% of peak), <b>Active surge</b> (≥99th pct at ≥25% of peak), and <b>Severe surge</b> (≥99th pct at ≥50% of peak, ≥2 families ≥99th pct at ≥25% of peak, or composite ≥99th pct at ≥50% of peak). On the 24-hour hourly view, any family with an active 24h alert that is neutral (or lacks a 1h comparison) in the last hour appears in a <b>24h alert</b> note below the summary line.</p>`
   +`<p><b>Composite overlap vs Core defenses reference.</b> The composite mitigated rate percentile ranks the latest total strictly over matching reference intervals where all currently active rate sources were simultaneously measured (<code>overlap</code>). When newer directory or HSDir series shorten that overlap and core defenses (transport, circuits, introduction, queues, and exit) span at least 20 reference windows and either at least <code>max(40, 2 × overlap)</code> windows or ≥100 windows when the full overlap is &lt;100, a companion <b>Core defenses (excl. newer dir)</b> reference row is displayed alongside the overlap row.</p>`
   +`<p><b>Tor trigger thresholds &amp; reference rate percentiles.</b> The collapsible <b>Thresholds &amp; alert cutoffs</b> disclosure pairs live relay defense settings (from <code>dos_effective_config</code>, <code>tor41339_upstream_policy_value</code>, and compiled Tor <code>0.4.9.x</code> fallback defaults in <code>src/core/or/dos.h</code> and <code>src/core/or/dos.c</code> when unset or inheriting defaults) with fleet-scaled 90th (elevated) and 99th (high) percentile cutoffs in <code>events/s</code>. When <code>HSDir GET/POST</code> is excluded, the Directory cutoff row tracks any currently alerting non-HSDir counter or <code>directory_rejections</code>.</p>`
-  +`<p><b>Incoming OR connection context.</b> In <b>01 Connection floods</b>, the incoming OR summary line (and <b>Incoming OR connections</b> / <b>Open incoming OR</b> charts in <b>Evidence explorer</b>) reports total, accepted, and rejected incoming OR attempt rates (<code>attempts/s</code>) alongside open incoming OR connections, paired with each metric’s <code>% of peak</code> and neutral reference percentile (or <code>flat zero</code>). Rejected counts all received OR connections closed by Tor (connection-rate, concurrent-IP, and other OR rejections), so it can slightly exceed the Connection-rate rule headline alone; <code>incoming_connections</code> and <code>open_connections</code> provide traffic context and never trigger DoS alerts.</p>`;
+  +`<p><b>Incoming OR connection context.</b> In <b>01 Connection floods</b>, the Overview incoming OR summary line shows current total, accepted, and rejected attempt rates (<code>attempts/s</code>, with rejected share of total attempts) alongside open incoming OR connections, while each metric’s <code>% of peak</code> and neutral reference percentile (or <code>flat zero</code>) are available in <b>Evidence explorer</b> (<b>Incoming OR connections</b> / <b>Open incoming OR</b>). Rejected counts all received OR connections closed by Tor (connection-rate, concurrent-IP, and other OR rejections), so it can slightly exceed the Connection-rate rule headline alone; <code>incoming_connections</code> and <code>open_connections</code> provide traffic context and never trigger DoS alerts.</p>`;
  return `<section class="text-page"><h2 data-view-heading tabindex="-1">Metrics and percentiles</h2>${release?`<p>Release <code>${escapeHtml(release.id)}</code> · ${downloadLink('manifest.json','Release manifest','methods-manifest')}</p>`:''}<p>${intervalLead} ${summarySentence}</p><h3>Concurrent DoS overview</h3><p>${heroMethodDesc}</p>${heroDetailsHtml}<h3>Headline and historical windows</h3><table><tbody>${hourHeadlineRow}<tr><th>24-hour average</th><td>${headlineDayDesc}</td></tr>${periodRows}</tbody></table><h3>Historical averages &amp; Current 24h</h3><p>${dailyPeriods.map(p=>`<b>${escapeHtml(p.average_label)}</b>`).join(', ')} are unweighted arithmetic means of the measured daily fleet values in each period; missing days are excluded. These means keep fleet totals, while their <b>Current 24h</b> rulers normalize current and historical daily values per reporting relay.</p><p>Each historical ruler compares the current 24-hour average against non-overlapping qualifying daily values ending at or before the reference cutoff (${lagSentence}), keeping historical averages in their neutral color.</p><h3 id="reference" tabindex="-1">18-month reference</h3><p>The reference contains qualifying windows from the prior 18 calendar months, ending at 00:00 UTC on the day before the reference date. Newer metrics use their shorter available record (labeled <b>Reference average (N d / N h)</b> on cards). Dates and sample counts appear below each chart.</p><p>The 18-month average is calculated per reporting relay, then scaled to the current reporting count. Peaks use the fleet total recorded at that time.</p><p>${refSentence}</p><p>Current headline values, percentile labels and markers use the same color. Upper-tail colors start at the 90th percentile when at least 20 reference windows are available (the strongest color requires at least 100 reference windows and a rank at or above the 99th percentile); comparison windows with fewer than 20 daily intervals (such as 7 days) use a neutral short-window marker rather than upper-tail alert colors. Fewer than the minimum configured comparison windows use a muted color${customThresholds.length?` (${customThresholds.join(', ')})`:''}.</p><h3>Percentile and peak</h3><p>A percentile describes position in the reference distribution. A peak describes magnitude in the full retained record. The reference excludes the current 24-hour window, so even the 100th percentile can be below a newer recorded peak.</p><p>${peakSentence}</p><h3>Optional percentile band</h3><p>${bandSentence}</p><p>Each band interval is scaled by that interval’s reporting-relay count. All time applies the current reference to older observations. The band is off by default; enabling it focuses the selected series and expands the axis to include its reference range.</p><h3>${pubHeading}</h3><p>${pubSentence}</p><p>Reference date: <b>${escapeHtml(D.reference_window?.date||'Unavailable')}</b>. ${downloadLink(referenceDocument(D.reference_document),'Download the frozen reference','methods-reference')}.</p><h3>Coverage</h3><p>${covSentence}</p><h3>Dir-spec coarsening</h3><p>${coarseningIntro}</p><ul class="coarsening-list">${coarseningItems}</ul><h3>Relay counts</h3><p>Counts describe contributors to each statistic. Historical counts are daily averages over the same measured days as the metric average. Roles use the last recorded flags within each window; flag groups can overlap. Middle-only means Running with Guard, Exit, HSDir and V2Dir off. Historical counts require an available metric average. Exact role counts require complete flag coverage. With partial flag evidence, ranges include unclassified relays over the same contributing windows; endpoints are rounded outward. Unavailable counts appear as dashes.</p><h3>Tor builds</h3><p><b>Patched Tor</b> means Tor with our additional tor41339 changes; its upstream base version is shown. Build counts describe the ${scopeNoun}. Versions come from running-binary records and direct daemon responses linked to process records.</p><h3>Current DirCache 0 cohort</h3><p><b>Middle (DirCache 0)</b> uses configuration and matching flags for the ${scopeNoun}. This cohort contains ${count(D.dircache_cohort?.configured_nonexit_zero)} non-exit relays: ${count(D.dircache_cohort?.observed_controlport_zero)} observed effective configurations and ${count(D.dircache_cohort?.file_config_fallback_zero)} explicit configuration-file records.</p><p>${downloadLink('data.json','Download values, queries and provenance →','methods-json')}</p></section>`;
 }
-function markup(){return appHeader()+(view==='overview'?overview():view==='explorer'?explorer():view==='fixes'?fixes():methods())+'<div class="sr-only" aria-live="polite" data-live-status></div>';}
+function markup(){return appHeader()+'<main id="main" tabindex="-1">'+(view==='overview'?overview():view==='explorer'?explorer():view==='fixes'?fixes():methods())+'<div class="sr-only" aria-live="polite" data-live-status></div></main>';}
 function render(){
  urlCache=new Map();touchPlot=null;
  try{
@@ -2156,7 +2189,7 @@ function drawHero(el,r=heroRange,scaleMode=heroScale,includeHsdir=heroHsdir,meas
  const stripH=Math.max(36,Math.min(44,famCount*6+2)),rateH=Math.round((ph-stripGap-gaugeGap-stripH)*0.65);
  const rateTop=top,stripTop=rateTop+rateH+stripGap,gaugeTop=stripTop+stripH+gaugeGap,gaugeH=Math.max(40,top+ph-gaugeTop);
  const win=data.window||DAY,n=data.times.length,x=t=>left+(t-data.start)/(data.end-data.start)*pw,symlog=v=>{if(!(v>0))return 0;const s=v/0.01;return isFiniteNumber(s)?Math.log10(1+s):Math.log10(v)+2;};
- const safeR=isHeroRange(r)?r:'24h',patId=`hero-missing-${safeR}-${scaleMode==='symlog'?'s':'l'}-${includeHsdir?1:0}`;
+ const safeR=String(data.range||r||'24h').replace(/[^A-Za-z0-9_-]/g,'_'),patId=`hero-missing-${safeR}-${scaleMode==='symlog'?'s':'l'}-${includeHsdir?1:0}`;
  const x0s=new Array(n),x1s=new Array(n);
  for(let i=0;i<n;i++){const t=data.times[i];x0s[i]=x(t-win).toFixed(2);x1s[i]=x(t).toFixed(2);}
  let out=svgHead(width,height,left,patId,scaleMode==='symlog'?'events/s (symlog)':'events/s'),rateY;
@@ -2245,7 +2278,7 @@ function drawHero(el,r=heroRange,scaleMode=heroScale,includeHsdir=heroHsdir,meas
   }
  }
  for(const [frac,lbl] of [[1,'100%'],[0,'0%']])addGrid(gaugeTop+gaugeH-frac*gaugeH,lbl,frac?8:4);
- hatchRuns(i=>data.gauges.openCircuits.missing[i]||data.gauges.directoryWaiting.missing[i],gaugeTop,gaugeH,'.45');
+ hatchRuns(i=>data.gauges.openCircuits.missing[i]||data.gauges.directoryWaiting.missing[i]||!!data.gauges.openConnections?.missing?.[i],gaugeTop,gaugeH,'.45');
  const gaugeY=sp=>v=>gaugeTop+gaugeH-Math.min(1,Math.max(0,v/sp))*gaugeH;
  stepPath(data.gauges.openCircuits.values,gaugeY(data.gauges.openCircuits.scalePeak),'hero-gauge-series','#f1d05d',1.9);
  if(data.gauges.openConnections)stepPath(data.gauges.openConnections.values,gaugeY(data.gauges.openConnections.scalePeak),'hero-gauge-series','#48d9ef',1.9,' stroke-dasharray="2 3"');
@@ -2377,7 +2410,7 @@ document.addEventListener('click',async e=>{
  }
  const heroScaleToggle=hit('[data-hero-scale]');if(heroScaleToggle){const next=heroScaleToggle.dataset.heroScale==='symlog'?'symlog':'linear';if(next!==heroScale){heroScale=next;redrawControl(`[data-hero-scale="${heroScale}"]`);}return;}
  if(hit('[data-hero-hsdir]')){heroHsdir=!heroHsdir;redrawControl('[data-hero-hsdir]');return;}
- const allToggle=hit('[data-all-range]');if(allToggle){const nextRange=allToggle.dataset.allRange;if(periodMap.has(nextRange)){const nextHero=heroRangeFor(nextRange,timeRanges,isHourlyRelease());requestedRange=nextRange;if(nextRange!==range||nextHero!==heroRange){range=nextRange;heroRange=nextHero;redrawControl(`[data-all-range="${range}"]`);}}return;}
+ const allToggle=hit('[data-all-range]');if(allToggle){const nextRange=allToggle.dataset.allRange;if(periodMap.has(nextRange)){const nextHero=heroRangeFor(periodFor(nextRange)||nextRange,timeRanges,isHourlyRelease());if(nextRange!==range||nextHero!==heroRange){requestedRange=nextRange;requestedHeroAll=false;range=nextRange;heroRange=nextHero;redrawControl(`[data-all-range="${range}"]`);}}return;}
  if(hit('[data-band-toggle]')){bandEnabled=!bandEnabled;redrawControl('[data-band-toggle]');return;}
  const nav=hit('[data-view]');if(nav){e.preventDefault();if(['overview','explorer','fixes','methods'].includes(nav.dataset.view))setView(nav.dataset.view);return;}
  const ex=hit('[data-explore]');if(ex){e.preventDefault();const f=family(ex.dataset.explore),c=chart(ex.dataset.chart)||(f&&chart(f.primary)),r=periodMap.has(ex.dataset.range)?ex.dataset.range:range,hasSeries=!!(ex.hasAttribute?.('data-series')||Object.hasOwn(ex.dataset,'series')),sKey=hasSeries?(ex.getAttribute?.('data-series')??ex.dataset.series??''):undefined;if(c)setView('explorer',r,c.family_id,c.id,undefined,sKey);return;}
@@ -2453,7 +2486,7 @@ let resizeTimer;window.addEventListener('resize',()=>{updateHeaderOffset();clear
 window.addEventListener('popstate',()=>{
  ({view,range,layout,familyId,chartId,seriesKey,bandEnabled,heroRange,heroScale,heroHsdir}=parseLocation(D,location.search,location.hash,browser.DEFAULT_DESIGN));
  if(view!=='overview')thresholdsOpen=false;
- requestedRange=parseRequestedRange(location.search);
+ requestedRange=parseRequestedRange(location.search);requestedHeroAll=isRequestedHeroAll(location.search);
  render();closeNavigation();
  const frag=scrollToFragment(),fragId=frag?.getAttribute?.('id')||'';
  if(frag&&((view==='methods'&&fragId==='reference')||(view==='overview'&&fragId.startsWith('family-'))))frag.focus?.({preventScroll:true});
@@ -2475,7 +2508,7 @@ function startObservatory(browser){
 }
 
 if(typeof module!=='undefined'&&module.exports){
-  module.exports={metricSelectorTokens,createObservatory,startObservatory,parseLocation,preparePlot,prepareHeroPlot,showCoreBaseline,validateTimeRanges,LEGACY_V5_TIME_RANGES,HERO_RANGE_META,HERO_HOURLY_LEFT_RANGES,HERO_DAILY_LEFT_RANGES,TOR_DOS_DEFAULTS,FAMILY_PLAIN_SUMMARIES,isHeroRange,normalizeHeroRange,heroRangeFor,quantileSorted,calendarWindowStart,periodWindowStart,HOUR,DAY,RESERVED_JSON_KEYS,FORBIDDEN_HOURLY_KEYS,req,isPlainRecord,hasExactKeys,isFiniteNumber,number,compactNumber,ordinal,percentile,niceScale,axisNumber,xAxisTicks};
+  module.exports={metricSelectorTokens,createObservatory,startObservatory,parseLocation,preparePlot,prepareHeroPlot,showCoreBaseline,validateTimeRanges,LEGACY_V5_TIME_RANGES,HERO_RANGE_META,HERO_HOURLY_LEFT_RANGES,HERO_DAILY_LEFT_RANGES,TOR_DOS_DEFAULTS,FAMILY_PLAIN_SUMMARIES,isHeroRange,normalizeHeroRange,heroWindowSpec,heroRangeFor,resolveRequestedRange,quantileSorted,calendarWindowStart,periodWindowStart,HOUR,DAY,RESERVED_JSON_KEYS,FORBIDDEN_HOURLY_KEYS,req,isPlainRecord,hasExactKeys,isFiniteNumber,number,compactNumber,ordinal,percentile,niceScale,axisNumber,xAxisTicks};
 }else{
  if(document.documentElement.dataset.mode!=='live')startObservatory(window);
 }
