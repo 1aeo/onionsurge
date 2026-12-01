@@ -290,8 +290,17 @@ for (const [id,expected] of expectedSelectors) {
   }
 }
 for (const range of ranges) for (const layout of ['full','grid']) {
-  const html=application('?view=overview&range='+range+'&layout='+layout+'&band=1&series=concurrent_conn_rejected').app.markup();
-  assert.deepEqual(selectorMarkup(html).map(item=>item.text),data.families.map(family=>expectedSelectors.get(family.primary)),
+  const ctrl=application('?view=overview&range='+range+'&layout='+layout+'&band=1&series=concurrent_conn_rejected');
+  const html=ctrl.app.markup();
+  assert.deepEqual(selectorMarkup(html),[],'overview cards omit technical PromQL metric-subtitle lines');
+  const trOverview=html.match(/<article id="family-transport"[\s\S]*?<\/article>/)[0];
+  for (const s of displayedSeries(chart('transport_rejections'))) {
+    assert.ok(trOverview.includes(s.name),`overview transport card legend keeps ${s.name}`);
+  }
+  assert.doesNotMatch(trOverview,/Reference 10th–90th percentiles/);
+  const ovPlot=element(800);
+  ctrl.app.draw(ovPlot,chart('transport_rejections'),range);
+  assert.equal((ovPlot.innerHTML.match(/class="measurement-series"/g)||[]).length,displayedSeries(chart('transport_rejections')).length,
     'overview uses every plotted series, independently of Explorer selection or band state');
 }
 
@@ -495,65 +504,74 @@ assert.equal(application('?all=unknown').app.getState().range, defaultRange);
 assert.doesNotMatch(application().app.markup(), /Earlier running versions are not recorded/);
 
 const ids = data.families.map(f => f.id);
-// Every legacy per-card combination migrates to one explicit global period.
+// Every legacy per-card combination migrates to one explicit global period; url() omits layout and hero_range.
 for (let mask = 0; mask < 64; mask++) {
   const expanded = ids.filter((_, i) => mask & (1 << i));
   const oldLink = application('?layout=grid&all=' + expanded.join(',')).app;
   assert.equal(oldLink.getState().range, mask ? 'all' : defaultRange);
   assert.equal(oldLink.getState().layout, 'grid');
+  assert.equal(oldLink.getState().heroRange, ui.heroRangeFor(mask ? 'all' : defaultRange, data.time_ranges, hasHour));
   const params = new URLSearchParams(oldLink.url('overview').slice(1));
   assert.equal(params.get('range'), mask ? 'all' : defaultRange);
-  assert.equal(params.get('layout'), 'grid');
+  assert.equal(params.has('layout'), false);
+  assert.equal(params.has('hero_range'), false);
   assert.equal(params.has('all'), false);
 }
-function assertOverview(controller, expectedLayout, expectedRange) {
+function assertOverview(controller, expectedRange) {
   const state = controller.app.getState(), html = controller.page.innerHTML;
-  assert.equal(state.layout, expectedLayout); assert.equal(state.range, expectedRange);
+  assert.equal(state.range, expectedRange);
+  assert.equal(state.heroRange, ui.heroRangeFor(expectedRange, data.time_ranges, hasHour));
   const articles = [...html.matchAll(/<article\b[^>]*>/g)].map(([tag]) => ({
     id: tag.match(/\bid="family-([^"]+)"/)[1],
     range: tag.match(/\bdata-family-range="([^"]+)"/)[1],
   }));
   assert.deepEqual(articles.map(a => a.id), ids);
   assert.ok(articles.every(a => a.range === expectedRange));
-  assert.match(html, new RegExp('class="chart-stack chart-' + expectedLayout + '"'));
+  assert.match(html, /class="chart-stack"/);
+  assert.doesNotMatch(html, /class="chart-stack chart-(full|grid)"/);
   assert.equal(controller.browser.document.querySelectorAll('[data-all-range]').length, ranges.length);
-  assert.equal(controller.browser.document.querySelectorAll('[data-layout]').length, 2);
-  assert.doesNotMatch(html, /data-card-range|data-card-family|data-range-select/);
+  assert.equal(controller.browser.document.querySelectorAll('[data-hero-range]').length, 0);
+  assert.equal(controller.browser.document.querySelectorAll('[data-layout]').length, 0);
+  assert.doesNotMatch(html, /data-card-range|data-card-family|data-range-select|data-layout|data-hero-range/);
 }
 for (const layout of ['full','grid']) for (const range of ranges) {
   const controller = application('?view=overview&layout=' + layout + '&range=' + range);
-  controller.app.start(); assertOverview(controller, layout, range);
+  controller.app.start(); assertOverview(controller, range);
+  assert.equal(controller.app.getState().layout, layout);
   for (const family of data.families) {
     const before = controller.app.getState();
     click(controller, '[data-explore]', {explore: family.id, chart: family.primary});
     assert.equal(controller.app.getState().familyId, family.id);
     assert.equal(controller.app.getState().chartId, family.primary);
     assert.equal(controller.app.getState().range, before.range);
+    assert.equal(controller.app.getState().heroRange, before.heroRange);
     assert.equal(controller.app.getState().layout, before.layout);
     assert.equal(controller.browser.document.activeElement.textContent, 'Evidence explorer');
     assert.equal(controller.browser.document.querySelectorAll('[data-all-range]').length, ranges.length);
     assert.equal(controller.browser.document.querySelectorAll('[data-layout]').length, 0);
     for (const link of controller.browser.document.querySelectorAll('[data-child]')) {
       const params = new URLSearchParams(link.getAttribute('href').slice(1));
-      assert.equal(params.get('range'), before.range); assert.equal(params.get('layout'), layout);
+      assert.equal(params.get('range'), before.range);
+      assert.equal(params.has('layout'), false);
+      assert.equal(params.has('hero_range'), false);
     }
     const nextRange = ranges[(ranges.indexOf(before.range) + 1) % ranges.length];
     click(controller, '[data-all-range]', {allRange: nextRange});
     assert.equal(controller.app.getState().range, nextRange);
+    assert.equal(controller.app.getState().heroRange, ui.heroRangeFor(nextRange, data.time_ranges, hasHour));
     assert.equal(controller.app.getState().layout, layout);
     assert.equal(controller.browser.document.activeElement, controller.browser.document.querySelector('[data-all-range="' + nextRange + '"]'));
     click(controller, '[data-view]', {view: 'overview'});
-    assertOverview(controller, layout, nextRange);
+    assertOverview(controller, nextRange);
   }
-  const before = controller.app.getState(), nextLayout = layout === 'grid' ? 'full' : 'grid';
-  click(controller, '[data-layout]', {layout: nextLayout});
-  assertOverview(controller, nextLayout, before.range);
-  assert.equal(controller.browser.document.activeElement, controller.browser.document.querySelector('[data-layout="' + nextLayout + '"]'));
-  controller.back(); assertOverview(controller, layout, before.range);
-  assert.equal(controller.browser.document.activeElement.textContent, 'Overview');
-  controller.forward(); assertOverview(controller, nextLayout, before.range);
+  const before = controller.app.getState(), nextRange = ranges[(ranges.indexOf(before.range) + 1) % ranges.length];
+  click(controller, '[data-all-range]', {allRange: nextRange});
+  assertOverview(controller, nextRange);
+  assert.equal(controller.browser.document.activeElement, controller.browser.document.querySelector('[data-all-range="' + nextRange + '"]'));
+  controller.back(); assertOverview(controller, before.range);
+  controller.forward(); assertOverview(controller, nextRange);
   const parsed = ui.parseLocation(data, controller.browser.location.search, controller.browser.location.hash);
-  assert.deepEqual(parsed, controller.app.getState(), 'URL reconstructs global settings and selected family');
+  assert.deepEqual(parsed, {...controller.app.getState(), layout: 'full'}, 'URL reconstructs global settings and selected family');
 }
 
 // Selected series/band survive global controls, view navigation and history.
@@ -563,16 +581,17 @@ const selectedState = controller.app.getState();
 click(controller, '[data-all-range]', {allRange: '1mo'});
 assert.equal(controller.app.getState().seriesKey, selectedState.seriesKey);
 assert.equal(controller.app.getState().bandEnabled, true);
+assert.equal(controller.app.getState().heroRange, '1mo');
 click(controller, '[data-view]', {view: 'overview'});
-assertOverview(controller, 'grid', '1mo');
-assert.deepEqual(ui.parseLocation(data, controller.browser.location.search), controller.app.getState());
+assertOverview(controller, '1mo');
+assert.deepEqual(ui.parseLocation(data, controller.browser.location.search), {...controller.app.getState(), layout: 'full'});
 click(controller, '[data-methods]', {});
 assert.equal(controller.browser.document.activeElement, controller.browser.document.getElementById('reference'));
 assert.equal(controller.browser.document.activeElement.tagName, 'H3');
 assert.equal(controller.browser.document.activeElement.textContent, '18-month reference');
 assert.equal(controller.browser.document.activeElement.getAttribute('tabindex'), '-1');
 assert.equal(controller.browser.document.querySelector('[data-view="methods"]').getAttribute('aria-current'), 'page');
-controller.back(); assertOverview(controller, 'grid', '1mo');
+controller.back(); assertOverview(controller, '1mo');
 controller.back();
 assert.equal(controller.app.getState().view, 'explorer');
 assert.equal(controller.app.getState().seriesKey, selectedState.seriesKey);
@@ -583,7 +602,7 @@ controller.forward(); assert.equal(controller.app.getState().range, '1mo');
 assert.throws(() => click(controller, '[data-layout]', {layout: 'full'}), /No rendered control/);
 assert.throws(() => click(controller, '[data-methods]', {}), /No rendered control/);
 
-// The static header/footer live outside #app; their links still carry settings
+// The static footer lives outside #app; its links still carry settings
 // when opened in another tab instead of intercepted by the click handler.
 const outsideLinks = application('?range=all&layout=grid');
 const footer = {dataset:{view:'methods'},attributes:new Map(),setAttribute(key,value){this.attributes.set(key,value);}};
@@ -594,18 +613,15 @@ outsideLinks.app.start();
 assert.equal(footer.attributes.get('href'),outsideLinks.app.url('methods'));
 click(outsideLinks,'[data-all-range]',{allRange:'1mo'});
 const footerParams = new URLSearchParams(footer.attributes.get('href').slice(1));
-assert.equal(footerParams.get('range'),'1mo'); assert.equal(footerParams.get('layout'),'grid');
+assert.equal(footerParams.get('range'),'1mo'); assert.equal(footerParams.has('layout'),false); assert.equal(footerParams.has('hero_range'),false);
 
-// The shared navigation wraps on tablets and expands on mobile. Its measured
-// height must be reflected before a heading scroll, not just at initial load.
-const headerView=application('?view=overview'),headerStyles=new Map(),navClasses=new Set(),menuAttributes=new Map();
-let closedHeaderHeight=104,headerOffsetAtScroll=null;
-const nav={getBoundingClientRect:()=>({height:navClasses.has('show')?400:closedHeaderHeight})};
-const navLinks={classList:{remove:key=>navClasses.delete(key),contains:key=>navClasses.has(key),
-  toggle(key){if(navClasses.has(key))navClasses.delete(key);else navClasses.add(key);}}};
-const navToggle={setAttribute:(key,value)=>menuAttributes.set(key,String(value))};
+// The slim sticky .app-header wraps on tablets/mobile. Its measured height
+// must be reflected before a heading scroll, not just at initial load.
+const headerView=application('?view=overview'),headerStyles=new Map();
+let closedHeaderHeight=64,headerOffsetAtScroll=null;
+const appHeaderEl={getBoundingClientRect:()=>({height:closedHeaderHeight})};
 const headerQuery=headerView.browser.document.querySelector;
-headerView.browser.document.querySelector=selector=>({'.nav':nav,'.nav-links':navLinks,'.nav-toggle':navToggle}[selector]||headerQuery(selector));
+headerView.browser.document.querySelector=selector=>({'.app-header':appHeaderEl}[selector]||headerQuery(selector));
 headerView.browser.document.documentElement={style:{setProperty:(key,value)=>headerStyles.set(key,value)}};
 const headerElement=headerView.browser.document.getElementById;
 headerView.browser.document.getElementById=id=>{
@@ -613,21 +629,17 @@ headerView.browser.document.getElementById=id=>{
   if(node)node.scrollIntoView=()=>{headerOffsetAtScroll=headerStyles.get('--header-offset');};
   return node;
 };
-const toggleHeader=()=>headerView.events.get('click')({target:{closest:selector=>selector==='.nav-toggle'?navToggle:null},button:0});
 headerView.app.start();
-assert.equal(headerStyles.get('--header-offset'),'120px');
-toggleHeader();assert.equal(headerStyles.get('--header-offset'),'416px');assert.equal(menuAttributes.get('aria-expanded'),'true');
-toggleHeader();assert.equal(headerStyles.get('--header-offset'),'120px');assert.equal(menuAttributes.get('aria-expanded'),'false');
-closedHeaderHeight=170.5;headerView.windowEvents.get('resize')();
-assert.equal(headerStyles.get('--header-offset'),'186.5px','resize immediately updates the anchor clearance');
-toggleHeader();click(headerView,'[data-methods]');
-assert.equal(headerOffsetAtScroll,'186.5px','the closed header is measured before scrolling to #reference');
-assert.equal(navClasses.has('show'),false);assert.equal(menuAttributes.get('aria-expanded'),'false');
-closedHeaderHeight=87;click(headerView,'[data-view]',{view:'overview'});
-assert.equal(headerStyles.get('--header-offset'),'103px','a render measures the current header geometry');
+assert.equal(headerStyles.get('--header-offset'),'80px');
+closedHeaderHeight=110.5;headerView.windowEvents.get('resize')();
+assert.equal(headerStyles.get('--header-offset'),'126.5px','resize immediately updates the anchor clearance');
+click(headerView,'[data-methods]');
+assert.equal(headerOffsetAtScroll,'126.5px','the current header is measured before scrolling to #reference');
+closedHeaderHeight=54;click(headerView,'[data-view]',{view:'overview'});
+assert.equal(headerStyles.get('--header-offset'),'70px','a render measures the current header geometry');
 for(const invalidHeight of [undefined,NaN,Infinity,-1]){
   closedHeaderHeight=invalidHeight;headerView.windowEvents.get('resize')();
-  assert.equal(headerStyles.get('--header-offset'),'103px','invalid fake geometry does not write invalid CSS');
+  assert.equal(headerStyles.get('--header-offset'),'70px','invalid fake geometry does not write invalid CSS');
 }
 
 function relayRows(controller, familyId) {
@@ -681,6 +693,16 @@ for (const layout of ['full','grid']) for (const range of v6Data.time_ranges.per
   const controller = application('?view='+view+'&range='+range+'&layout='+layout+'&chart=transport_rejections',roleData);
   controller.app.start();
   const rows = relayRows(controller,view==='overview'?'transport':null);
+  if (view==='overview') {
+    assert.equal(rows.length,0,'overview omits 24x repeated relay-population role lines');
+    const trBadge=controller.browser.document.getElementById('family-transport').querySelector('.card-relay-badge');
+    assert.ok(trBadge,'overview card header renders compact relay badge');
+    assert.equal(trBadge.textContent,'101 relays');
+    const trBadgeTitle=trBadge.getAttribute('title')||'';
+    assert.match(trBadgeTitle,/101 total · 80 guard · 1 middle-only · 0 exit · 90 HSDir · 95 V2Dir/);
+    assert.match(trBadgeTitle,/Recorded flag coverage: 100%/);
+    continue;
+  }
   const dynamicPeriod = dynamicSlotPeriod(range);
   const expectedRows = ['day', dynamicPeriod.summary_key, 'six_months', 'all_time'].map(expectedRowText);
   assert.deepEqual(rows.map(row=>row.text),expectedRows,
@@ -691,18 +713,16 @@ for (const layout of ['full','grid']) for (const range of v6Data.time_ranges.per
   assert.match(rows[0].title,/flag groups can overlap/);
   assert.match(rows[1].title,new RegExp(`Mean daily contributing relays across ${rolePrimary.relay_counts[dynamicPeriod.summary_key].measured_windows} measured days`));
   assert.match(rows[2].title,/Mean daily contributing relays across 177 measured days/);
-  if (view==='explorer') {
-    const select = controller.browser.document.querySelector('[data-series-select]');
-    select.value = roleSecondary.key;
-    controller.events.get('change')({target:select});
-    const selected = relayRows(controller);
-    assert.match(selected[0].text,/505 total · 15 guard · 25 middle-only · 5 exit · 35 HSDir · 45 V2Dir/);
-    assert.match(selected[1].text,new RegExp(`${roleSecondary.relay_counts[dynamicPeriod.summary_key].total} total`));
-    assert.match(selected[2].text,/707 total/);
-    assert.match(selected[3].text,/808 total/);
-    assert.equal(controller.browser.document.activeElement,controller.browser.document.querySelector('[data-series-select]'));
-    assert.equal(controller.app.getState().layout,layout); assert.equal(controller.app.getState().range,range);
-  }
+  const select = controller.browser.document.querySelector('[data-series-select]');
+  select.value = roleSecondary.key;
+  controller.events.get('change')({target:select});
+  const selected = relayRows(controller);
+  assert.match(selected[0].text,/505 total · 15 guard · 25 middle-only · 5 exit · 35 HSDir · 45 V2Dir/);
+  assert.match(selected[1].text,new RegExp(`${roleSecondary.relay_counts[dynamicPeriod.summary_key].total} total`));
+  assert.match(selected[2].text,/707 total/);
+  assert.match(selected[3].text,/808 total/);
+  assert.equal(controller.browser.document.activeElement,controller.browser.document.querySelector('[data-series-select]'));
+  assert.equal(controller.app.getState().layout,layout); assert.equal(controller.app.getState().range,range);
 }
 const roleV7Data = structuredClone(v7Data), roleV7Chart = chart('transport_rejections', roleV7Data);
 const roleV7Primary = roleV7Chart.series.find(s => s.key === roleV7Chart.primary_series);
@@ -1256,21 +1276,20 @@ function releaseContext(dataset,id,now) {
   return {mode:'live',id,generatedAt:dataset.end+600,now,downloads:new Map(paths.map(file=>[file,'blob:'+id+'/'+file]))};
 }
 
-for (const layout of ['full','grid']) for (const range of ranges) {
+for (const range of ranges) {
   for (const [view, selector] of [
     ['overview','[data-all-range="'+range+'"]'],
-    ['overview','[data-layout="'+layout+'"]'],
     ['explorer','[data-all-range="'+range+'"]'],
     ['explorer','[data-chart-plot="transport_rejections"]'],
   ]) {
-    const focused = application('?view='+view+'&range='+range+'&layout='+layout+'&chart=transport_rejections',
+    const focused = application('?view='+view+'&range='+range+'&chart=transport_rejections',
       data,'1',releaseContext(data,'preferences-old',()=>data.end));
     focused.app.start();
     const before = focused.app.getState();
     focused.browser.document.querySelector(selector).focus({preventScroll:true});
     const fresh = structuredClone(data);
     focused.app.replaceRelease(fresh,releaseContext(fresh,'preferences-new',()=>fresh.end));
-    assert.deepEqual(focused.app.getState(),before,'refresh preserves global range/layout and selection');
+    assert.deepEqual(focused.app.getState(),before,'refresh preserves global range and selection');
     assert.equal(focused.browser.document.activeElement,focused.browser.document.querySelector(selector),
       'refresh restores the selected control including chart plot focus');
     assert.deepEqual(ui.parseLocation(data,focused.app.url(view)),before);
@@ -1550,16 +1569,23 @@ const nullRefMeta=structuredClone(data),nullRefChart=chart('transport_rejections
 const nullRefSeries=nullRefChart.series.find(s=>s.key===nullRefChart.primary_series);
 nullRefSeries.reference.day={n:1,start:null,end:null};
 nullRefSeries.current.day={value:null,relays:null,valid:false};
+delete nullRefSeries.relay_counts;
 if(nullRefSeries.reference.hour)nullRefSeries.reference.hour={n:1,start:null,end:null};
 if(nullRefSeries.current.hour)nullRefSeries.current.hour={value:null,relays:null,valid:false};
 const nullRefOverview=application('',nullRefMeta).app.markup();
 assert.doesNotMatch(nullRefOverview,/1 Jan 1970/);
-assert.match(nullRefOverview,/Unavailable reporting relays/);
+assert.match(nullRefOverview,/title="Unavailable reporting relays">Unavailable relays</);
+const nullRefExplorer=application('?view=explorer&chart=transport_rejections',nullRefMeta).app.markup();
+assert.doesNotMatch(nullRefExplorer,/1 Jan 1970/);
+assert.match(nullRefExplorer,/No reference observations yet/);
 
 const partialFlagFixture=structuredClone(data),pfChart=chart('transport_rejections',partialFlagFixture);
 const pfSeries=pfChart.series.find(s=>s.key===pfChart.primary_series);
-pfSeries.relay_counts={day:{total:104,coverage:0.5,role_bounds:{guard:[24,72],middle_only:[0,48],exit:[8,56],hsdir:[8,56],v2dir:[16,64]}}};
-const pfMarkup=application('',partialFlagFixture).app.markup();
+const pfSummary={total:104,coverage:0.5,role_bounds:{guard:[24,72],middle_only:[0,48],exit:[8,56],hsdir:[8,56],v2dir:[16,64]}};
+pfSeries.relay_counts={hour:pfSummary,day:pfSummary};
+const pfOverview=application('',partialFlagFixture).app.markup();
+assert.match(pfOverview,/Recorded flag coverage: 50%/);
+const pfMarkup=application('?view=explorer&chart=transport_rejections',partialFlagFixture).app.markup();
 assert.match(pfMarkup,/<small class="rank-note">Flag ranges include unclassified relays \(50% flag coverage\)\.<\/small>/);
 
 const fixesMarkup=application('?view=fixes').app.markup();
@@ -1596,19 +1622,6 @@ spaCtrl.browser.location.search='?view=methods';
 spaCtrl.browser.location.hash='#reference';
 winEvents.get('popstate')();
 assert.equal(scrolledTo.length,2);
-
-let menuOpen=true,menuExpanded='true';
-const navLinksStub={classList:{contains:c=>c==='show'&&menuOpen,remove:c=>{if(c==='show')menuOpen=false;}}};
-const navToggleStub={setAttribute(k,v){if(k==='aria-expanded')menuExpanded=v;},focus(){}};
-const origQS=spaCtrl.browser.document.querySelector;
-spaCtrl.browser.document.querySelector=s=>s==='.nav-links'?navLinksStub:s==='.nav-toggle'?navToggleStub:origQS(s);
-spaCtrl.events.get('keydown')({key:'Escape',target:null});
-assert.equal(menuOpen,false);
-assert.equal(menuExpanded,'false');
-menuOpen=true;menuExpanded='true';
-spaCtrl.events.get('click')({target:{closest:s=>null}});
-assert.equal(menuOpen,false);
-assert.equal(menuExpanded,'false');
 
 // Configurable time_ranges: methods copy, UTC calendar window bounds, strict validation,
 // arbitrary custom time_ranges (zero JS changes), and v5 cold-fallback compatibility.
@@ -1844,45 +1857,51 @@ assert.equal(v5Upgrading.app.getState().range,'30d');
 v5Upgrading.app.replaceRelease(v6Data,releaseContext(v6Data,'v6-new',()=>v6Data.end));
 assert.equal(v5Upgrading.app.getState().range,'1mo','live upgrade from v5 30d migrates via legacy_aliases to 1mo');
 
-// V4 Concurrent DoS hero card on v6 fallback: Overview isolation (7d|all), non-overlapping math, responsive SVGs, URL/live/keyboard parity.
+// V4 Concurrent DoS hero card on v6 fallback: unified range (1mo|all), non-overlapping math, responsive SVGs, URL/live/keyboard parity.
+for (const [val, exp] of [[0,'0'],[0.0004,'<0.001'],[-0.0004,'>−0.001'],[0.42,'0.42'],[9999,'9,999'],[10000,'10K'],[18600,'18.6K'],[150000,'150K'],[1200000,'1.2M'],[150000000,'150M'],[2500000000,'2.5B'],[-0,'0'],[NaN,'Unavailable']]) {
+  assert.equal(ui.compactNumber(val), exp, `compactNumber(${val})`);
+}
+assert.equal(ui.heroRangeFor('all', v6Data.time_ranges, false), 'all');
+assert.equal(ui.heroRangeFor('24h', v7Data.time_ranges, false), '7d');
+assert.equal(ui.heroRangeFor('24h', v7Data.time_ranges, true), '24h');
+assert.equal(ui.heroRangeFor('3mo', v7Data.time_ranges, true), '3mo');
+assert.equal(ui.heroRangeFor('unknown', v7Data.time_ranges, true), '7d');
+
 const heroDefault=application('?view=overview',v6Data);
 heroDefault.app.start();
-assert.equal(heroDefault.app.getState().heroRange,'7d');
+assert.equal(heroDefault.app.getState().range,'1mo');
+assert.equal(heroDefault.app.getState().heroRange,'1mo');
 assert.equal(heroDefault.app.getState().heroScale,'linear');
 assert.equal(heroDefault.app.getState().heroHsdir,false);
-assert.equal(heroDefault.app.getState().range,'1mo');
 const heroHtml=heroDefault.page.innerHTML;
-const heroSectionPos=heroHtml.indexOf('<section id="concurrent-dos-overview" class="chart-card hero-card" data-hero-card-range="7d">');
+const rangeBarPos=heroHtml.indexOf('<div class="overview-range-bar">');
+const heroSectionPos=heroHtml.indexOf('<section id="concurrent-dos-overview" class="chart-card hero-card" data-hero-card-range="1mo">');
 const toolbarPos=heroHtml.indexOf('<div class="overview-toolbar">');
-assert.ok(heroSectionPos!==-1&&toolbarPos!==-1&&heroSectionPos<toolbarPos,'hero card leads overview above family toolbar');
-assert.equal(heroDefault.browser.document.querySelectorAll('[data-hero-range]').length,6);
-assert.deepEqual([...heroDefault.browser.document.querySelectorAll('[data-hero-range]')].map(b=>b.dataset.heroRange),['7d','1mo','3mo','6mo','12mo','all']);
+assert.ok(rangeBarPos!==-1&&heroSectionPos!==-1&&toolbarPos!==-1&&rangeBarPos<heroSectionPos&&heroSectionPos<toolbarPos,'global range bar leads hero card above family toolbar');
+assert.equal(heroDefault.browser.document.querySelectorAll('[data-hero-range]').length,0);
+assert.equal(heroDefault.browser.document.querySelectorAll('[data-all-range]').length,6);
+assert.deepEqual([...heroDefault.browser.document.querySelectorAll('[data-all-range]')].map(b=>b.dataset.allRange),['7d','1mo','3mo','6mo','12mo','all']);
 assert.equal(heroDefault.browser.document.querySelector('.hero-window-desktop'),null);
 assert.equal(heroDefault.browser.document.querySelector('.hero-window-mobile'),null);
 assert.equal(heroDefault.browser.document.querySelectorAll('[data-hero-scale]').length,2);
 assert.equal(heroDefault.browser.document.querySelectorAll('[data-hero-hsdir]').length,1);
 assert.equal(heroDefault.browser.document.querySelectorAll('[data-hero-panel]').length,2);
-assert.equal(heroDefault.browser.document.querySelector('[data-hero-panel="7d"]').getAttribute('class'),'hero-panel active desktop-left');
+assert.equal(heroDefault.browser.document.querySelector('[data-hero-panel="1mo"]').getAttribute('class'),'hero-panel active desktop-left');
 assert.equal(heroDefault.browser.document.querySelector('[data-hero-panel="all"]').getAttribute('class'),'hero-panel desktop-right');
-assert.match(heroHtml,/data-hero-plot="concurrent_dos_7d" data-hero-plot-range="7d"/);
+assert.match(heroHtml,/data-hero-plot="concurrent_dos_1mo" data-hero-plot-range="1mo"/);
 assert.match(heroHtml,/data-hero-plot="concurrent_dos_all" data-hero-plot-range="all"/);
-assert.match(heroHtml,/Last 7 days[\s\S]*7 × 24h[\s\S]*All time[\s\S]*548 × 24h/);
-assert.equal(heroDefault.app.url('overview'),'?view=overview&range=1mo&layout=full&family=directory&chart=directory_requests',
+assert.match(heroHtml,/Last 1 month[\s\S]*31 × 24h[\s\S]*All time[\s\S]*548 × 24h/);
+assert.doesNotMatch(heroHtml,/Cohorts:/);
+assert.equal(heroDefault.app.url('overview'),'?view=overview&range=1mo&family=directory&chart=directory_requests',
  'default hero settings omit extra query parameters');
-click(heroDefault,'[data-hero-range]',{heroRange:'all'});
+click(heroDefault,'[data-all-range]',{allRange:'all'});
 assert.equal(heroDefault.browser.document.querySelectorAll('[data-hero-panel]').length,1);
-assert.equal(heroDefault.browser.document.querySelector('[data-hero-panel="7d"]'),null);
+assert.equal(heroDefault.browser.document.querySelector('[data-hero-panel="1mo"]'),null);
 assert.equal(heroDefault.browser.document.querySelector('[data-hero-panel="all"]').getAttribute('class'),'hero-panel active desktop-right');
 assert.match(heroDefault.page.innerHTML,/class="hero-panels hero-panels-single"/);
-assert.equal(heroDefault.app.getState().heroRange,'all');
-assert.equal(heroDefault.app.getState().range,'1mo','hero All time toggle leaves 6-family 1mo range unchanged');
-assert.equal(heroDefault.browser.document.activeElement,heroDefault.browser.document.querySelector('[data-hero-range="all"]'));
-click(heroDefault,'[data-all-range]',{allRange:'all'});
 assert.equal(heroDefault.app.getState().range,'all');
-assert.equal(heroDefault.app.getState().heroRange,'all');
-click(heroDefault,'[data-all-range]',{allRange:'1mo'});
-assert.equal(heroDefault.app.getState().range,'1mo');
-assert.equal(heroDefault.app.getState().heroRange,'all','family range toggle leaves hero range unchanged');
+assert.equal(heroDefault.app.getState().heroRange,'all','global All time toggle syncs Hero to All time');
+assert.equal(heroDefault.browser.document.activeElement,heroDefault.browser.document.querySelector('[data-all-range="all"]'));
 click(heroDefault,'[data-hero-scale]',{heroScale:'symlog'});
 assert.equal(heroDefault.app.getState().heroScale,'symlog');
 assert.equal(heroDefault.browser.document.activeElement,heroDefault.browser.document.querySelector('[data-hero-scale="symlog"]'));
@@ -1890,7 +1909,9 @@ click(heroDefault,'[data-hero-hsdir]',{});
 assert.equal(heroDefault.app.getState().heroHsdir,true);
 assert.equal(heroDefault.browser.document.activeElement,heroDefault.browser.document.querySelector('[data-hero-hsdir]'));
 const heroParams=new URLSearchParams(heroDefault.app.url('overview').slice(1));
-assert.equal(heroParams.get('hero_range'),'all');
+assert.equal(heroParams.get('range'),'all');
+assert.equal(heroParams.has('hero_range'),false);
+assert.equal(heroParams.has('layout'),false);
 assert.equal(heroParams.get('hero_scale'),'symlog');
 assert.equal(heroParams.get('hero_hsdir'),'1');
 assert.deepEqual(ui.parseLocation(v6Data,heroDefault.browser.location.search),heroDefault.app.getState(),
@@ -1900,19 +1921,19 @@ assert.equal(heroDefault.app.getState().heroHsdir,false);
 assert.equal(heroDefault.app.getState().heroScale,'symlog');
 heroDefault.forward();
 assert.equal(heroDefault.app.getState().heroHsdir,true);
-click(heroDefault,'[data-hero-range]',{heroRange:'7d'});
+click(heroDefault,'[data-all-range]',{allRange:'7d'});
 assert.equal(heroDefault.browser.document.querySelectorAll('[data-hero-panel]').length,2);
 assert.doesNotMatch(heroDefault.page.innerHTML,/hero-panels-single/);
 click(heroDefault,'[data-hero-scale]',{heroScale:'linear'});
 click(heroDefault,'[data-hero-hsdir]',{});
-assert.deepEqual([heroDefault.app.getState().heroRange,heroDefault.app.getState().heroScale,heroDefault.app.getState().heroHsdir],['7d','linear',false]);
-assert.equal(new URLSearchParams(heroDefault.app.url('overview').slice(1)).get('hero_range'),'7d');
-click(heroDefault,'[data-hero-range]',{heroRange:'all'});
-click(heroDefault,'[data-hero-range]',{heroRange:'7d'});
-click(heroDefault,'[data-hero-range]',{heroRange:'7d'});
+assert.deepEqual([heroDefault.app.getState().range,heroDefault.app.getState().heroRange,heroDefault.app.getState().heroScale,heroDefault.app.getState().heroHsdir],['7d','7d','linear',false]);
+assert.equal(new URLSearchParams(heroDefault.app.url('overview').slice(1)).get('range'),'7d');
+click(heroDefault,'[data-all-range]',{allRange:'all'});
+click(heroDefault,'[data-all-range]',{allRange:'7d'});
+click(heroDefault,'[data-all-range]',{allRange:'7d'});
 click(heroDefault,'[data-hero-scale]',{heroScale:'linear'});
 heroDefault.back();
-assert.equal(heroDefault.app.getState().heroRange,'all','no-op hero clicks never push duplicate history entries');
+assert.equal(heroDefault.app.getState().heroRange,'all','no-op unified range/hero clicks never push duplicate history entries');
 
 const h7=ui.prepareHeroPlot(v6Data,'7d',true);
 const h7NoHsdir=ui.prepareHeroPlot(v6Data,'7d',false);
@@ -1974,10 +1995,10 @@ assert.match(heroEmptyPlot.innerHTML,/No retained samples available/);
 assert.equal((heroEmptyPlot.innerHTML.match(/Source: 1aeo\.com - OnionSurge/g)||[]).length,1);
 
 for(const [dataset,urlQuery,plots] of [
- [v6Data,'?view=overview&hero_range=all&hero_scale=symlog&hero_hsdir=1',['[data-hero-range="all"]','[data-hero-scale="symlog"]','[data-hero-hsdir]','[data-hero-plot="concurrent_dos_all"]']],
- [data,'?view=overview&hero_range=all&hero_scale=symlog&hero_hsdir=1',['[data-hero-range="all"]','[data-hero-scale="symlog"]','[data-hero-hsdir]','[data-hero-plot="concurrent_dos_all"]']],
- [v6Data,'?view=overview&hero_range=7d&hero_scale=symlog&hero_hsdir=1',['[data-hero-plot="concurrent_dos_7d"]','[data-hero-plot="concurrent_dos_all"]']],
- [data,'?view=overview&hero_range=24h&hero_scale=symlog&hero_hsdir=1',['[data-hero-plot="concurrent_dos_24h"]','[data-hero-plot="concurrent_dos_all"]']],
+ [v6Data,'?view=overview&range=all&hero_scale=symlog&hero_hsdir=1',['[data-all-range="all"]','[data-hero-scale="symlog"]','[data-hero-hsdir]','[data-hero-plot="concurrent_dos_all"]']],
+ [data,'?view=overview&range=all&hero_scale=symlog&hero_hsdir=1',['[data-all-range="all"]','[data-hero-scale="symlog"]','[data-hero-hsdir]','[data-hero-plot="concurrent_dos_all"]']],
+ [v6Data,'?view=overview&range=7d&hero_scale=symlog&hero_hsdir=1',['[data-hero-plot="concurrent_dos_7d"]','[data-hero-plot="concurrent_dos_all"]']],
+ [data,'?view=overview&range=24h&hero_scale=symlog&hero_hsdir=1',['[data-hero-plot="concurrent_dos_24h"]','[data-hero-plot="concurrent_dos_all"]']],
 ]){
  for(const selector of plots){
   const heroLive=application(urlQuery,dataset,'1',releaseContext(dataset,'hero-old',()=>dataset.end));
@@ -2018,6 +2039,8 @@ assert.equal(hDefaultInspect.steps[0].prevented,true);
 assert.equal(hDefaultInspect.steps[0].cursor.attrs.class,'plot-cursor');
 assert.ok(hDefaultInspect.steps[0].tooltipHtml.includes('Total active rate'));
 assert.match(hDefaultInspect.steps[0].tooltipHtml,/Open circuits:/);
+if(chart('open_connections'))assert.match(hDefaultInspect.steps[0].tooltipHtml,/Open incoming OR:/);
+assert.match(hDefaultInspect.steps[0].tooltipHtml,/Stalled BEGIN_DIR:/);
 assert.ok(hDefaultInspect.steps[0].liveText.includes('Concurrent DoS activity'));
 assert.equal(hDefaultInspect.steps[1].cursor,null);
 
@@ -2068,6 +2091,8 @@ assert.equal(hGaugeGuard.families.find(f=>f.id==='directory').rows[6].state,'neu
 
 const subOneGauge=structuredClone(data),dwSeries=chart('directory_waiting',subOneGauge).series[0];
 dwSeries.peaks.day.fleet_peak=0.4;
+dwSeries.peaks.hour.fleet_peak=0.4;
+dwSeries.values=dwSeries.values.map(([t],idx)=>[t,idx===23?0.4:0.2]);
 dwSeries.history.daily=dwSeries.history.daily.map(row=>row[0]===subOneGauge.end?[row[0],0.4,104,1,true]:row[4]?[row[0],0.2,104,1,true]:row);
 const hSubOne=ui.prepareHeroPlot(subOneGauge,'7d',true);
 assert.equal(hSubOne.gauges.directoryWaiting.scalePeak,0.4);
@@ -2076,7 +2101,7 @@ application('',subOneGauge).app.drawHero(subOnePlot,'7d','linear',true);
 assert.match(subOnePlot.innerHTML,/<line x1="62" y1="256\.00"[^>]*\/>\s*<text[^>]*>100%<\/text>/);
 assert.match(subOnePlot.innerHTML,/class="hero-gauge-series" d="M[^"]*L788\.00,256\.00"/);
 
-// Tiny openCircuits (<0.1% fleet record) uses local windowPeak on 24h and 7d and rawPeak on All time.
+// Tiny openCircuits (<0.1% fleet record) normalizes to canonical retained fleet rawPeak across all windows (24h, 7d, All time).
 const tinyGauge=structuredClone(data),ocSeries=chart('open_circuits',tinyGauge).series[0];
 ocSeries.peaks.day.fleet_peak=1e6;
 ocSeries.peaks.hour.fleet_peak=1e6;
@@ -2086,19 +2111,24 @@ ocSeries.hourly_relays=ocSeries.hourly_relays.map(([t])=>[t,104]);
 ocSeries.hourly_expected_relays=ocSeries.hourly_expected_relays.map(([t])=>[t,104]);
 const tiny24=ui.prepareHeroPlot(tinyGauge,'24h',true),tiny7=ui.prepareHeroPlot(tinyGauge,'7d',true),tinyAll=ui.prepareHeroPlot(tinyGauge,'all',true);
 assert.equal(tiny24.gauges.openCircuits.windowPeak,100);
-assert.equal(tiny24.gauges.openCircuits.scalePeak,100,'24h normalizes gauge curve to 24h peak');
+assert.equal(tiny24.gauges.openCircuits.scalePeak,1e6,'24h normalizes gauge curve to canonical retained fleet record');
 assert.equal(tiny7.gauges.openCircuits.windowPeak,100);
-assert.equal(tiny7.gauges.openCircuits.scalePeak,100,'7d normalizes gauge curve to 7d peak');
+assert.equal(tiny7.gauges.openCircuits.scalePeak,1e6,'7d normalizes gauge curve to canonical retained fleet record');
 assert.equal(tinyAll.gauges.openCircuits.scalePeak,1e6,'all-time keeps gauge normalized to retained fleet record');
-assert.match(application('?view=overview',tinyGauge).app.markup(),/&lt;0\.1% of 1M peak/);
-assert.match(inspectHero(tinyGauge,'24h',['End']).steps[0].tooltipHtml,/Open circuits: 100 \(&lt;0\.1%, 100% of 24h peak\)/);
-assert.match(inspectHero(tinyGauge,'7d',['End']).steps[0].tooltipHtml,/Open circuits: 100 \(&lt;0\.1%, 100% of 7d peak\)/);
-assert.match(inspectHero(tinyGauge,'all',['End']).steps[0].tooltipHtml,/Open circuits: 100 \(&lt;0\.1%\)/);
+assert.match(application('?view=overview',tinyGauge).app.markup(),/&lt;0\.1% of 1M \(fleet peak\)/);
+assert.match(inspectHero(tinyGauge,'24h',['End']).steps[0].tooltipHtml,/Open circuits: 100 \(&lt;0\.1% of peak\)/);
+assert.match(inspectHero(tinyGauge,'7d',['End']).steps[0].tooltipHtml,/Open circuits: 100 \(&lt;0\.1% of peak\)/);
+assert.match(inspectHero(tinyGauge,'all',['End']).steps[0].tooltipHtml,/Open circuits: 100 \(&lt;0\.1% of peak\)/);
 const zeroWinGauge=structuredClone(tinyGauge);
 chart('open_circuits',zeroWinGauge).series[0].history.daily.forEach(row=>{if(row[0]>=zeroWinGauge.end-6*86400)row[1]=0;});
 chart('open_circuits',zeroWinGauge).series[0].values=chart('open_circuits',zeroWinGauge).series[0].values.map(([t])=>[t,0]);
-assert.equal(ui.prepareHeroPlot(zeroWinGauge,'7d',true).gauges.openCircuits.scalePeak,1,'all-zero 7d gauge falls back cleanly to scalePeak 1');
-assert.equal(ui.prepareHeroPlot(zeroWinGauge,'24h',true).gauges.openCircuits.scalePeak,1,'all-zero 24h gauge falls back cleanly to scalePeak 1');
+assert.equal(ui.prepareHeroPlot(zeroWinGauge,'7d',true).gauges.openCircuits.scalePeak,1e6,'zeroed 7d window keeps canonical retained fleet scalePeak');
+assert.equal(ui.prepareHeroPlot(zeroWinGauge,'24h',true).gauges.openCircuits.scalePeak,1e6,'zeroed 24h window keeps canonical retained fleet scalePeak');
+const allZeroGauge=structuredClone(zeroWinGauge);
+const azOc=chart('open_circuits',allZeroGauge).series[0];
+azOc.peaks.day.fleet_peak=0;azOc.peaks.hour.fleet_peak=0;
+azOc.history.daily=azOc.history.daily.map(row=>row[4]?[row[0],0,104,1,true]:row);
+assert.equal(ui.prepareHeroPlot(allZeroGauge,'7d',true).gauges.openCircuits.scalePeak,1,'all-zero gauge everywhere falls back cleanly to scalePeak 1');
 
 const partialHeroData=structuredClone(data);
 for(const row of chart('directory_rejections',partialHeroData).series[0].history.daily){
@@ -2106,8 +2136,8 @@ for(const row of chart('directory_rejections',partialHeroData).series[0].history
 }
 const hPartial=ui.prepareHeroPlot(partialHeroData,'7d',true);
 assert.equal(hPartial.partialRates[6],true);assert.equal(hPartial.partialRates[5],false);assert.equal(hPartial.hasPartialRate,true);
-const partialHeroMarkup=application('?view=overview&hero_range=7d',partialHeroData).app.markup();
-assert.match(partialHeroMarkup,/partial source coverage/);assert.match(partialHeroMarkup,/Partial rate coverage/);
+const partialHeroMarkup=application('?view=overview&range=7d',toV6Data(partialHeroData)).app.markup();
+assert.match(partialHeroMarkup,/partial coverage/);assert.match(partialHeroMarkup,/Partial rate coverage/);
 const partialHeroSvg=element(800),partialHeroAllSvg=element(800);
 application('?view=overview',partialHeroData).app.drawHero(partialHeroSvg,'7d','linear',true);
 application('?view=overview',partialHeroData).app.drawHero(partialHeroAllSvg,'all','linear',true);
@@ -2136,9 +2166,10 @@ assert.match(pIns.steps[1].liveText,/Unmeasured families:/);
 const noQualData=structuredClone(v6Data);
 for(const f of noQualData.families)for(const cid of f.children)for(const s of chart(cid,noQualData).series)s.reference.day={n:19,current_percentile:95,flat_zero:false};
 const noQualOverview=application('?view=overview',noQualData).app.markup();
-assert.match(noQualOverview,/No qualifying family alerts/);
-assert.doesNotMatch(noQualOverview,/All families below 90th pct/);
-assert.match(noQualOverview,/rank ≥90 with at least 20 reference days \(elevated, unless the high rule applies\)/);
+assert.match(noQualOverview,/Alert status unavailable/);
+assert.match(noQualOverview,/insufficient reference windows for ≥90th pct comparison/);
+assert.doesNotMatch(noQualOverview,/All families below 90th pct|class="hero-alert-list"/);
+assert.match(application('?view=methods',noQualData).app.markup(),/rank ≥90 with at least 20 reference days \(elevated, unless the high rule applies\)/);
 assert.match(noQualOverview,/Alert strip \(01→06\)[\s\S]*01 Connection floods/);
 
 const heroAllSvg=element(800),narrowAllSvg=element(240);
@@ -2221,9 +2252,9 @@ assert.match(desktopMedia,/\.hero-panel\.desktop-left,\.hero-panel\.desktop-righ
   globalThis.setTimeout=savedSetTimeout;
  }
 }
-assert.match(application('?view=methods',v6Data).app.markup(),/offering the same six <b>Window<\/b> options \(<b>Last 7 days<\/b>, <b>Last 1 month<\/b>, <b>Last 3 months<\/b>, <b>Last 6 months<\/b>, <b>Last 12 months<\/b>, and <b>All time<\/b>\) on desktop and smaller screens/);
+assert.match(application('?view=methods',v6Data).app.markup(),/single global <b>Time range<\/b> control \(7 days, 1 month, 3 months, 6 months, 12 months, or All time\)/);
 assert.match(application('?view=methods',v6Data).app.markup(),/rank ≥90 with at least 20 reference days \(elevated, unless the high rule applies\)/);
-assert.match(application('?view=methods',data).app.markup(),/offering the same seven <b>Window<\/b> options \(<b>Last 24 hours<\/b>, <b>Last 7 days<\/b>, <b>Last 1 month<\/b>, <b>Last 3 months<\/b>, <b>Last 6 months<\/b>, <b>Last 12 months<\/b>, and <b>All time<\/b>\) on desktop and smaller screens/);
+assert.match(application('?view=methods',data).app.markup(),/single global <b>Time range<\/b> control \(24 hours, 7 days, 1 month, 3 months, 6 months, 12 months, or All time\)/);
 assert.match(application('?view=methods',data).app.markup(),/rank ≥90 with at least 20 reference windows \(elevated, unless the high rule applies\)/);
 
 const copiedQueries=[];
@@ -2352,15 +2383,15 @@ copyCtrl.app.start();
   methCtrl.app.replaceRelease(methFresh,releaseContext(methFresh,'meth-new',()=>methFresh.end));
   assert.equal(methCtrl.browser.document.activeElement,methCtrl.browser.document.querySelector('[data-methods]'));
 
-  // Layout normalization + no-op skip + stale/null target click guards.
+  // Stale/null target click guards + no-op range click skips redraw.
   const guardCtrl=application('?view=overview');guardCtrl.app.start();
   const initialState=guardCtrl.app.getState();
-  const forgedLayout={dataset:{layout:'bad" onclick="x'},closest:s=>s==='[data-layout]'?forgedLayout:null};
-  guardCtrl.events.get('click')({target:forgedLayout,button:0,preventDefault(){}});
-  assert.equal(guardCtrl.app.getState().layout,'full');
+  const forgedRange={dataset:{allRange:'bad" onclick="x'},closest:s=>s==='[data-all-range]'?forgedRange:null};
+  guardCtrl.events.get('click')({target:forgedRange,button:0,preventDefault(){}});
+  assert.equal(guardCtrl.app.getState().range,initialState.range);
   const genBefore=guardCtrl.page.generation;
-  click(guardCtrl,'[data-layout]',{layout:'full'});
-  assert.equal(guardCtrl.page.generation,genBefore,'clicking already-active layout does not redraw');
+  click(guardCtrl,'[data-all-range]',{allRange:initialState.range});
+  assert.equal(guardCtrl.page.generation,genBefore,'clicking already-active range does not redraw');
   for(const [attr,ds] of [['[data-explore]',{explore:'missing',chart:'missing',range:'bad'}],['[data-child]',{child:'missing'}],['[data-family]',{family:'missing'}],['[data-view]',{view:'bogus'}]]){
    const node={dataset:ds,closest:s=>s===attr?node:null};
    guardCtrl.events.get('click')({target:node,button:0,preventDefault(){}});
@@ -2447,20 +2478,11 @@ copyCtrl.app.start();
    po({target:chartResizeEl,pointerType:'mouse',relatedTarget:null});
    assert.equal(chartResizeEl.tip,null,'desktop mouse pointerout still clears tooltip');
 
-   // Escape calls e.preventDefault?.() for active chart inspection and open mobile nav menu.
+   // Escape calls e.preventDefault?.() for active chart inspection.
    pm({target:chartResizeEl,clientX:400,pointerType:'mouse'});
    let chartPrevented=false;
    kd({key:'Escape',target:chartResizeEl,preventDefault(){chartPrevented=true;}});
    assert.equal(chartPrevented,true);assert.equal(chartResizeEl.tip,null);
-   const navClasses=new Set(['show']),navLinks={classList:{contains:k=>navClasses.has(k),remove:k=>navClasses.delete(k),toggle:k=>navClasses.has(k)?navClasses.delete(k):navClasses.add(k)}};
-   let toggleFocused=false;const navToggle={setAttribute(){},closest:s=>s==='.nav-toggle'?navToggle:null,focus(){toggleFocused=true;}};
-   hCtrl.browser.document.querySelector=s=>({'.nav-links':navLinks,'.nav-toggle':navToggle,'[data-live-status]':hLive}[s]||origQS(s));
-   let navPrevented=false;
-   kd({key:'Escape',target:navToggle,preventDefault(){navPrevented=true;}});
-   assert.equal(navPrevented,true);assert.equal(navClasses.has('show'),false);assert.equal(toggleFocused,true);
-   navClasses.add('show');
-   kd({key:'Escape',target:navToggle});
-   assert.equal(navClasses.has('show'),false);
 
    // Non-finite clientX / index guards on chart and hero plots.
    for(const targetEl of [chartResizeEl,heroResizeEl]){
@@ -2644,38 +2666,41 @@ copyCtrl.app.start();
   v7Overview.app.start();
   assert.equal(v7Overview.app.getState().heroRange,'24h');
   assert.equal(v7Overview.app.getState().range,'24h');
-  assert.equal(v7Overview.browser.document.querySelectorAll('[data-hero-range]').length,7);
-  assert.deepEqual([...v7Overview.browser.document.querySelectorAll('[data-hero-range]')].map(b=>b.dataset.heroRange),['24h','7d','1mo','3mo','6mo','12mo','all']);
+  assert.equal(v7Overview.browser.document.querySelectorAll('[data-hero-range]').length,0);
+  assert.equal(v7Overview.browser.document.querySelectorAll('[data-all-range]').length,7);
+  assert.deepEqual([...v7Overview.browser.document.querySelectorAll('[data-all-range]')].map(b=>b.dataset.allRange),['24h','7d','1mo','3mo','6mo','12mo','all']);
   assert.equal(v7Overview.browser.document.querySelector('.hero-window-desktop'),null);
   assert.equal(v7Overview.browser.document.querySelector('.hero-window-mobile'),null);
   assert.equal(v7Overview.browser.document.querySelectorAll('[data-hero-panel]').length,2);
   assert.equal(v7Overview.browser.document.querySelector('[data-hero-panel="24h"]').getAttribute('class'),'hero-panel active desktop-left');
   assert.equal(v7Overview.browser.document.querySelector('[data-hero-panel="7d"]'),null);
   assert.equal(v7Overview.browser.document.querySelector('[data-hero-panel="all"]').getAttribute('class'),'hero-panel desktop-right');
-  assert.equal(new URLSearchParams(v7Overview.app.url('overview').slice(1)).has('hero_range'),false,'default 24h hero_range is omitted from URL');
-  assert.equal(ui.parseLocation(v6Data,'?hero_range=24h').heroRange,'7d','legacy bundle without hourly data clamps hero_range=24h to 7d');
-  click(v7Overview,'[data-hero-range]',{heroRange:'7d'});
-  assert.equal(new URLSearchParams(v7Overview.app.url('overview').slice(1)).get('hero_range'),'7d');
+  assert.equal(new URLSearchParams(v7Overview.app.url('overview').slice(1)).has('hero_range'),false,'hero_range is omitted from URL');
+  assert.equal(ui.parseLocation(v6Data,'?hero_range=24h').heroRange,'1mo','legacy bundle without hourly data migrates hero_range=24h via legacy_aliases to 1mo');
+  assert.equal(ui.parseLocation(v7DailyData,'?hero_range=24h').heroRange,'1mo','daily v7 bundle without hourly data migrates hero_range=24h via legacy_aliases to 1mo');
+  click(v7Overview,'[data-all-range]',{allRange:'7d'});
+  assert.equal(new URLSearchParams(v7Overview.app.url('overview').slice(1)).get('range'),'7d');
+  assert.equal(new URLSearchParams(v7Overview.app.url('overview').slice(1)).has('hero_range'),false);
   assert.equal(v7Overview.browser.document.querySelector('[data-hero-panel="24h"]'),null);
   assert.equal(v7Overview.browser.document.querySelector('[data-hero-panel="7d"]').getAttribute('class'),'hero-panel active desktop-left');
   assert.equal(v7Overview.browser.document.querySelector('[data-hero-panel="all"]').getAttribute('class'),'hero-panel desktop-right');
-  click(v7Overview,'[data-hero-range]',{heroRange:'all'});
-  const unifiedWinHtml=v7Overview.page.innerHTML.match(/<div class="control-group"[^>]*><span>Window<\/span><div class="range-control"[^>]*>(.*?)<\/div><\/div>/)?.[1]||'';
+  click(v7Overview,'[data-all-range]',{allRange:'all'});
+  const unifiedWinHtml=v7Overview.page.innerHTML.match(/<div class="overview-range-bar">[\s\S]*?<div class="range-control"[^>]*>(.*?)<\/div>/)?.[1]||'';
   assert.equal([...unifiedWinHtml.matchAll(/<button /g)].length,7);
-  assert.match(unifiedWinHtml,/data-hero-range="all" class="active" aria-pressed="true"/);
+  assert.match(unifiedWinHtml,/data-all-range="all" class="active" aria-pressed="true"/);
   for(const inactiveId of ['24h','7d','1mo','3mo','6mo','12mo']){
-   assert.match(unifiedWinHtml,new RegExp(`data-hero-range="${inactiveId}" class="" aria-pressed="false"`));
+   assert.match(unifiedWinHtml,new RegExp(`data-all-range="${inactiveId}" class="" aria-pressed="false"`));
   }
   assert.equal(v7Overview.browser.document.querySelectorAll('[data-hero-panel]').length,1);
   assert.equal(v7Overview.browser.document.querySelector('[data-hero-panel="24h"]'),null);
   assert.equal(v7Overview.browser.document.querySelector('[data-hero-panel="all"]').getAttribute('class'),'hero-panel active desktop-right');
   assert.match(v7Overview.page.innerHTML,/class="hero-panels hero-panels-single"/);
-  assert.match(v7Overview.page.innerHTML,/Latest UTC day mitigated rate/);
-  assert.match(v7Overview.page.innerHTML,/Concurrent family alerts \(UTC day\)/);
-  assert.match(v7Overview.page.innerHTML,/Open circuits \(UTC day mean\)/);
-  assert.match(v7Overview.page.innerHTML,/Stalled BEGIN_DIR \(UTC day mean\)/);
-  assert.doesNotMatch(v7Overview.page.innerHTML,/Latest 1h mitigated rate/);
-  click(v7Overview,'[data-hero-range]',{heroRange:'24h'});
+  // Hero status, KPIs, and thresholds stay always-live (1h) even when zoomed to daily/all windows.
+  assert.match(v7Overview.page.innerHTML,/Mitigated rate \(1h\)/);
+  assert.match(v7Overview.page.innerHTML,/Open circuits \(1h mean\)/);
+  assert.match(v7Overview.page.innerHTML,/Stalled BEGIN_DIR \(1h mean\)/);
+  assert.doesNotMatch(v7Overview.page.innerHTML,/Mitigated rate \(UTC day\)|Concurrent family alerts/);
+  click(v7Overview,'[data-all-range]',{allRange:'24h'});
   assert.equal(v7Overview.browser.document.querySelectorAll('[data-hero-panel]').length,2);
   assert.doesNotMatch(v7Overview.page.innerHTML,/hero-panels-single/);
   // When a hidden control precedes a visible control, redrawControl restores focus to the visible one (offsetParent !== null).
@@ -2684,25 +2709,25 @@ copyCtrl.app.start();
   let hiddenFocused=false;
   visCtrl.browser.document.querySelectorAll=s=>{
    const out=origVisQSA(s);
-   if(s==='[data-hero-range="7d"]'&&out.length===1){
+   if(s==='[data-all-range="7d"]'&&out.length===1){
     out[0].offsetParent={};
     return [{offsetParent:null,focus(){hiddenFocused=true;}},...out];
    }
    return out;
   };
   visCtrl.app.start();
-  click(visCtrl,'[data-hero-range]',{heroRange:'7d'});
+  click(visCtrl,'[data-all-range]',{allRange:'7d'});
   assert.equal(hiddenFocused,false,'focus skips leading hidden button (offsetParent===null)');
-  assert.equal(visCtrl.browser.document.activeElement,origVisQSA('[data-hero-range="7d"]')[0],'focus lands on visible button');
+  assert.equal(visCtrl.browser.document.activeElement,origVisQSA('[data-all-range="7d"]')[0],'focus lands on visible button');
   assert.match(v7Overview.page.innerHTML,/Hourly UTC publication planned/);
-  assert.match(v7Overview.page.innerHTML,/Latest 1h mitigated rate/);
-  assert.match(application('?view=overview&hero_hsdir=1',v7NonMidnight).app.markup(),/Latest 1h mitigated &amp; flood rate/);
-  assert.match(v7Overview.page.innerHTML,/Concurrent family alerts \(1h\)/);
+  assert.match(v7Overview.page.innerHTML,/Mitigated rate \(1h\)/);
+  assert.match(application('?view=overview&hero_hsdir=1',v7NonMidnight).app.markup(),/Mitigated &amp; flood rate \(1h\)/);
   assert.match(v7Overview.page.innerHTML,/Open circuits \(1h mean\)/);
   assert.match(v7Overview.page.innerHTML,/Stalled BEGIN_DIR \(1h mean\)/);
-  assert.match(v7Overview.page.innerHTML,/sampled 1-hour|20 sampled reference hours/);
+  assert.match(v7Overview.page.innerHTML,/sampled hours/);
+  assert.match(v7Overview.page.innerHTML,/Methods &amp; overlap rules/);
 
-  // Null 24h hero plot must not fall back to daily h7/hAll under Latest 1h KPI labels.
+  // Null 24h hero plot must not fall back to daily h7/hAll under 1h KPI labels.
   const emptyHourlyOnly=structuredClone(v7NonMidnight);
   for(const c of emptyHourlyOnly.charts)for(const s of c.series){
    s.values=s.values.map(([t])=>[t,null]);
@@ -2710,8 +2735,8 @@ copyCtrl.app.start();
    s.current.hour={value:null,relays:0,expected_relays:Math.max(8,c.relays),coverage:0,valid:false};
   }
   const empty24Kpi=application('?view=overview',emptyHourlyOnly).app.markup();
-  assert.match(empty24Kpi,/Latest 1h mitigated rate<\/div><div class="hero-kpi-value unknown">Unavailable/);
-  assert.match(empty24Kpi,/No measured family series/);
+  assert.match(empty24Kpi,/Mitigated rate \(1h\)<\/div><div class="hero-kpi-value unknown">Unavailable/);
+  assert.match(empty24Kpi,/no current flood-rate or family alert measurements are available/);
 
   // Non-midnight v7 snapshot: 7d hero end cell ranks 00:00 UTC daily bar via baseline rather than rolling reference.day.
   const nonMidHeroAlert=structuredClone(v7NonMidnight);
@@ -2743,7 +2768,7 @@ copyCtrl.app.start();
   assert.equal(prep24.times.length,24);
   assert.equal(prep24.end,h24Custom.end);
   assert.equal(prep24.end-prep24.start,86400);
-  assert.equal(prep24.gauges.openCircuits.rawPeak,5000000);
+  assert.equal(prep24.gauges.openCircuits.rawPeak,9000000,'canonical rawPeak spans both day and hour fleet peaks');
   assert.equal(prep24.families.find(f=>f.id==='transport').rows[22].state,'elevated','sampled_hour baseline ranks hour t<end at >=90th');
   for(const heroScale of ['linear','symlog'])for(const width of [240,800]){
    const el=element(width);
@@ -2812,7 +2837,7 @@ copyCtrl.app.start();
   assert.match(hourOnlyMarkup,/100 sampled hours \/ 0 days/);
   assert.doesNotMatch(hourOnlyMarkup,/No reference observations yet/);
 
-  // Live replaceRelease rollback v7 (24h hero + 24h range) -> v6 (7d hero + 1mo alias + daily freshness), plus implicit v6->v7 upgrade & explicit 7d preservation.
+  // Live replaceRelease rollback v7 (24h) -> v6 (1mo alias + daily freshness), plus implicit v6->v7 upgrade & explicit 7d preservation.
   const v7Rel=releaseContext(v7NonMidnight,'rel-v7',()=>v7NonMidnight.end+300);
   const v6Rel=releaseContext(v6Data,'rel-v6',()=>v6Data.end+300);
   const rbCtrl=application('?view=overview',v7NonMidnight,'1',v7Rel);
@@ -2821,68 +2846,72 @@ copyCtrl.app.start();
   assert.equal(rbCtrl.app.getState().heroRange,'24h');
   assert.equal(rbCtrl.app.getState().range,'24h');
   rbCtrl.app.replaceRelease(v6Data,v6Rel);
-  assert.equal(rbCtrl.app.getState().heroRange,'7d','rollback to daily v6 clamps heroRange to 7d');
   assert.equal(rbCtrl.app.getState().range,'1mo','rollback to v6 migrates 24h range via legacy_aliases to 1mo');
+  assert.equal(rbCtrl.app.getState().heroRange,'1mo','rollback to daily v6 syncs heroRange to 1mo');
   assert.match(rbCtrl.page.innerHTML,/Updated daily \(00:00 UTC\)/);
-  assert.doesNotMatch(rbCtrl.page.innerHTML,/data-hero-range="24h"/);
+  assert.doesNotMatch(rbCtrl.page.innerHTML,/data-all-range="24h"/);
   rbCtrl.app.replaceRelease(v7NonMidnight,v7Rel);
+  assert.equal(rbCtrl.app.getState().range,'24h','implicit v6->v7 upgrade restores default 24h range');
   assert.equal(rbCtrl.app.getState().heroRange,'24h','implicit v6->v7 upgrade restores default 24h heroRange');
   const exp7Upgrade=application('?view=overview&hero_range=7d',v6Data,'1',v6Rel);
   exp7Upgrade.app.start();
   exp7Upgrade.app.replaceRelease(v7NonMidnight,v7Rel);
-  assert.equal(exp7Upgrade.app.getState().heroRange,'7d','explicit hero_range=7d persists across v6->v7 upgrade');
+  assert.equal(exp7Upgrade.app.getState().range,'7d','legacy ?hero_range=7d persists across v6->v7 upgrade');
+  assert.equal(exp7Upgrade.app.getState().heroRange,'7d','legacy ?hero_range=7d persists heroRange across v6->v7 upgrade');
   assert.throws(()=>exp7Upgrade.app.replaceRelease({},v6Rel),/Missing chart data/);
   exp7Upgrade.app.replaceRelease(v6Data,v6Rel);
   assert.equal(exp7Upgrade.app.getState().heroRange,'7d');
-  click(exp7Upgrade,'[data-hero-range]',{heroRange:'all'});
+  click(exp7Upgrade,'[data-all-range]',{allRange:'all'});
   assert.equal(exp7Upgrade.app.getState().heroRange,'all');
   exp7Upgrade.app.replaceRelease(v7NonMidnight,v7Rel);
-  assert.equal(exp7Upgrade.app.getState().heroRange,'all','user-clicked heroRange remains explicit across v6->v7 upgrade');
+  assert.equal(exp7Upgrade.app.getState().heroRange,'all','user-clicked range remains explicit across v6->v7 upgrade');
 
-  // Explicit hero_range=24h on schema-6 fallback renders 7d, preserves request across failed swap & url(), and upgrades to 24h when schema-7 arrives.
+  // Legacy ?hero_range=24h on schema-6 fallback renders via legacy_aliases (1mo), preserves requestedRange across failed swap, and upgrades to 24h when schema-7 arrives.
   const req24Ctrl=application('?view=overview&hero_range=24h',v6Data,'1',v6Rel);
   req24Ctrl.app.start();
-  assert.equal(req24Ctrl.app.getState().heroRange,'7d','explicit hero_range=24h renders as 7d on schema-6 fallback');
-  assert.equal(new URLSearchParams(req24Ctrl.app.url('overview').slice(1)).get('hero_range'),'24h','url() retains requested hero_range=24h during schema-6 fallback');
+  assert.equal(req24Ctrl.app.getState().range,'1mo','legacy ?hero_range=24h aliases to 1mo on schema-6 fallback');
+  assert.equal(req24Ctrl.app.getState().heroRange,'1mo');
+  assert.equal(new URLSearchParams(req24Ctrl.app.url('overview').slice(1)).has('hero_range'),false,'url() omits legacy hero_range param');
   assert.throws(()=>req24Ctrl.app.replaceRelease({},v6Rel),/Missing chart data/);
-  assert.equal(req24Ctrl.app.getState().heroRange,'7d');
+  assert.equal(req24Ctrl.app.getState().heroRange,'1mo');
   req24Ctrl.app.replaceRelease(v7NonMidnight,v7Rel);
-  assert.equal(req24Ctrl.app.getState().heroRange,'24h','explicit hero_range=24h upgrades to 24h on schema-7 payload');
+  assert.equal(req24Ctrl.app.getState().range,'24h','explicit requested 24h upgrades to 24h on schema-7 payload');
+  assert.equal(req24Ctrl.app.getState().heroRange,'24h');
   assert.throws(()=>req24Ctrl.app.replaceRelease({},v7Rel),/Missing chart data/);
   assert.equal(req24Ctrl.app.getState().heroRange,'24h','failed swap restores heroRange');
   req24Ctrl.app.replaceRelease(v6Data,v6Rel);
-  assert.equal(req24Ctrl.app.getState().heroRange,'7d');
+  assert.equal(req24Ctrl.app.getState().heroRange,'1mo');
   req24Ctrl.app.replaceRelease(v7NonMidnight,v7Rel);
-  assert.equal(req24Ctrl.app.getState().heroRange,'24h','requestedHeroRange 24h survives rollback->recovery');
+  assert.equal(req24Ctrl.app.getState().heroRange,'24h','requestedRange 24h survives rollback->recovery');
 
-  // Explicit ?hero_range=7d on schema-6 survives navigation + popstate + schema-7 upgrade, and clicking 7d updates fallback hero_range=24h URL.
+  // Explicit ?hero_range=7d on schema-6 survives navigation + popstate + schema-7 upgrade, and clicking 7d updates URL cleanly.
   const expV6Nav=application('?view=overview&hero_range=7d',v6Data,'1',v6Rel);
   expV6Nav.app.start();
-  assert.equal(new URLSearchParams(expV6Nav.app.url('overview').slice(1)).get('hero_range'),'7d');
+  assert.equal(new URLSearchParams(expV6Nav.app.url('overview').slice(1)).get('range'),'7d');
   click(expV6Nav,'[data-all-range]',{allRange:'all'});
-  assert.equal(new URLSearchParams(expV6Nav.browser.location.search).get('hero_range'),'7d');
+  assert.equal(new URLSearchParams(expV6Nav.browser.location.search).get('range'),'all');
   expV6Nav.back();
   expV6Nav.app.replaceRelease(v7NonMidnight,v7Rel);
-  assert.equal(expV6Nav.app.getState().heroRange,'7d','explicit hero_range=7d on v6 survives popstate and v7 upgrade');
+  assert.equal(expV6Nav.app.getState().heroRange,'7d','legacy ?hero_range=7d on v6 survives popstate and v7 upgrade');
   const clampSwitch=application('?view=overview&hero_range=24h',v6Data,'1',v6Rel);
   clampSwitch.app.start();
-  click(clampSwitch,'[data-hero-range]',{heroRange:'7d'});
-  assert.equal(new URLSearchParams(clampSwitch.browser.location.search).get('hero_range'),'7d','clicking 7d overwrites clamped 24h request in URL');
+  click(clampSwitch,'[data-all-range]',{allRange:'7d'});
+  assert.equal(new URLSearchParams(clampSwitch.browser.location.search).get('range'),'7d','clicking 7d overwrites requested range in URL');
   clampSwitch.app.replaceRelease(v7NonMidnight,v7Rel);
   assert.equal(clampSwitch.app.getState().heroRange,'7d');
 
   const impClick=application('?view=overview',v6Data,'1',v6Rel);
   impClick.app.start();
-  assert.equal(new URLSearchParams(impClick.app.url('overview').slice(1)).has('hero_range'),false,'implicit hero_range is absent before click');
-  click(impClick,'[data-hero-range]',{heroRange:'7d'});
-  assert.equal(new URLSearchParams(impClick.app.url('overview').slice(1)).get('hero_range'),'7d','clicking implicit 7d persists hero_range in links');
-  assert.equal(new URLSearchParams(impClick.browser.location.search).get('hero_range'),'7d','clicking implicit 7d persists hero_range in URL');
-  click(impClick,'[data-hero-range]',{heroRange:'7d'});
+  assert.equal(new URLSearchParams(impClick.app.url('overview').slice(1)).has('hero_range'),false,'hero_range is absent');
+  click(impClick,'[data-all-range]',{allRange:'7d'});
+  assert.equal(new URLSearchParams(impClick.app.url('overview').slice(1)).get('range'),'7d','clicking 7d persists range in links');
+  assert.equal(new URLSearchParams(impClick.browser.location.search).get('range'),'7d','clicking 7d persists range in URL');
+  click(impClick,'[data-all-range]',{allRange:'7d'});
   impClick.back();
-  assert.equal(new URLSearchParams(impClick.browser.location.search).has('hero_range'),false,'repeated click on explicit 7d pushes no duplicate history entry');
+  assert.equal(new URLSearchParams(impClick.browser.location.search).has('range'),false,'repeated click on active 7d pushes no duplicate history entry');
   const impUpgrade=application('?view=overview',v6Data,'1',v6Rel);
   impUpgrade.app.start();
-  click(impUpgrade,'[data-hero-range]',{heroRange:'7d'});
+  click(impUpgrade,'[data-all-range]',{allRange:'7d'});
   impUpgrade.app.replaceRelease(v7NonMidnight,v7Rel);
   assert.equal(impUpgrade.app.getState().heroRange,'7d','v6->v7 upgrade retains explicitly clicked 7d');
 
@@ -2923,7 +2952,7 @@ copyCtrl.app.start();
   };
   const allNormalDaily=makeAlertDataset(v6Data,'day',Array(v6Data.families.length).fill('neutral'));
   const zeroAlertHtml=application('?view=overview',allNormalDaily).app.markup();
-  assert.match(zeroAlertHtml,/0 of 6 <small>families ≥90th pct<\/small>.*No qualifying family alerts/);
+  assert.match(zeroAlertHtml,/no DoS alert families triggered \(0 of 6 ≥90th pct\)/);
   assert.doesNotMatch(zeroAlertHtml,/class="hero-alert-list"|data-family-jump/);
 
   for(const [baseDoc,period,states]of[
@@ -3030,10 +3059,10 @@ copyCtrl.app.start();
    downloads:new Map(v7DailyPaths.map(file=>[file,'blob:v7-daily/'+file]))};
   const v7DailyOverview=application('?view=overview',v7DailyData,'1',v7DailyRelease);
   v7DailyOverview.app.start();
-  assert.equal(v7DailyOverview.app.getState().heroRange,'7d');
+  assert.equal(v7DailyOverview.app.getState().heroRange,ui.heroRangeFor(v7DailyOverview.app.getState().range,v7DailyData.time_ranges,false));
   assert.equal(v7DailyOverview.browser.document.querySelectorAll('[data-hero-panel]').length,2);
   assert.equal(v7DailyOverview.browser.document.querySelector('[data-hero-panel="24h"]'),null);
-  assert.match(v7DailyOverview.page.innerHTML,/Concurrent family alerts \(24h\)/);
+  assert.match(v7DailyOverview.page.innerHTML,/Mitigated rate \(24h\)|Mitigated &amp; flood rate \(24h\)/);
   assert.match(v7DailyOverview.page.innerHTML,/Updated daily \(00:00 UTC\)/);
   assert.doesNotMatch(v7DailyOverview.page.innerHTML,/Update delayed|Updated hourly|Last complete hour|Sampled 1h fleet peak/);
   dailyNow=v7DailyData.end+108000;
@@ -3085,11 +3114,13 @@ copyCtrl.app.start();
   }
   const zeroExitCtrl=application('?view=overview',zeroExitDoc);
   zeroExitCtrl.app.start();
-  assert.match(zeroExitCtrl.page.innerHTML,/2 of 5 <small>active families ≥90th pct<\/small>/);
   assert.ok(zeroExitCtrl.browser.document.querySelector('.fleet-strip'));
   assert.match(zeroExitCtrl.page.innerHTML,/0 Exit \(non-exit fleet\)/);
   assert.doesNotMatch(zeroExitCtrl.page.innerHTML,/middle-only fleet/);
-  assert.match(zeroExitCtrl.page.innerHTML,/class="card-callout"[\s\S]*0 Exit relays/);
+  assert.match(zeroExitCtrl.page.innerHTML,/<article id="family-exit" class="chart-card family-inactive-row"[^>]*>[\s\S]*06 · Exit streams &amp; DNS[\s\S]*0 Exit relays · exit stream rejections remain zero across retained history[\s\S]*Explore Exit streams &amp; DNS →/);
+  const quietZeroExitDoc=makeAlertDataset(zeroExitDoc,'hour',Array(zeroExitDoc.families.length).fill('neutral'));
+  for(const s of chart('exit_stream_rejections',quietZeroExitDoc).series)s.reference.hour.flat_zero=true;
+  assert.match(application('?view=overview',quietZeroExitDoc).app.markup(),/0 of 5 ≥90th pct/);
   const flatClasses=new Set();
   const flatPlotEl=Object.assign(element(800),{classList:{toggle(k,v){if(v)flatClasses.add(k);else flatClasses.delete(k);},contains(k){return flatClasses.has(k);}}});
   zeroExitCtrl.app.draw(flatPlotEl,exitChartObj,'7d',800);
@@ -3174,20 +3205,23 @@ copyCtrl.app.start();
   assert.equal(neutralResetCtrl.app.getState().chartId,'directory_requests');
   assert.equal(neutralResetCtrl.app.getState().seriesKey,null);
 
-  // 1. Non-midnight hourly Hero 7d KPI labels clarify completed UTC day vs rolling 24h; midnight keeps (24h).
-  const nonMidHero7Html=application('?view=overview&hero_range=7d',v7NonMidnight).app.markup();
-  assert.match(nonMidHero7Html,/Latest UTC day mitigated rate/);
-  assert.match(nonMidHero7Html,/Concurrent family alerts \(UTC day\)/);
-  assert.match(nonMidHero7Html,/Open circuits \(UTC day mean\)/);
-  assert.match(nonMidHero7Html,/Stalled BEGIN_DIR \(UTC day mean\)/);
-  assert.match(nonMidHero7Html,/completed UTC day/);
-  assert.match(nonMidHero7Html,/Rolling 24h · /);
-  const midHero7Doc=structuredClone(v7NonMidnight);
+  // 1. Always-live hourly Hero KPIs stay on (1h) at 7d, while daily-only non-midnight 7d KPIs clarify UTC day vs midnight 24h.
+  const nonMidHero7Html=application('?view=overview&range=7d',v7NonMidnight).app.markup();
+  assert.match(nonMidHero7Html,/Mitigated rate \(1h\)/);
+  assert.match(nonMidHero7Html,/Open circuits \(1h mean\)/);
+  assert.match(nonMidHero7Html,/Stalled BEGIN_DIR \(1h mean\)/);
+  const nonMidDailyDoc=toV6Data(v7NonMidnight);
+  nonMidDailyDoc.end+=13*3600;nonMidDailyDoc.start+=13*3600;
+  const nonMidDaily7Html=application('?view=overview&range=7d',nonMidDailyDoc).app.markup();
+  assert.match(nonMidDaily7Html,/Mitigated rate \(UTC day\)/);
+  assert.match(nonMidDaily7Html,/Open circuits \(UTC day mean\)/);
+  assert.match(nonMidDaily7Html,/Stalled BEGIN_DIR \(UTC day mean\)/);
+  const midHero7Doc=structuredClone(toV6Data(v7NonMidnight));
   const midEnd=Math.floor(midHero7Doc.end/86400)*86400;
   midHero7Doc.end=midEnd;midHero7Doc.start=midEnd-86400;
-  const midHero7Html=application('?view=overview&hero_range=7d',midHero7Doc).app.markup();
-  assert.match(midHero7Html,/Latest 24h mitigated rate/);
-  assert.match(midHero7Html,/Concurrent family alerts \(24h\)/);
+  const midHero7Html=application('?view=overview&range=7d',midHero7Doc).app.markup();
+  assert.match(midHero7Html,/Mitigated rate \(24h\)/);
+  assert.match(midHero7Html,/0 of 6 ≥90th pct|alert/i);
 
   // 2. Hero alert detail & tooltip name non-primary alerting child charts and (+N more), keeping [data-family-jump] text clean.
   const childHeroDoc=makeAlertDataset(v7NonMidnight,'hour',['neutral','neutral','neutral','neutral','neutral','neutral']);
@@ -3206,18 +3240,21 @@ copyCtrl.app.start();
   assert.match(decode(dirDetailEl.textContent),/^HSDir GET request handling: Descriptor not found · 2,400\/s \(\d+(?:\.\d+)?% of peak\) · 100th pct \(\+1 more\)$/);
   assert.match(inspectHero(childHeroDoc,'24h',['End']).steps[0].tooltipHtml,/03 Directory floods \(high, 100th\) — HSDir GET request handling: Descriptor not found/);
 
-  // 3. Hero gauge legend accurately displays left-panel window peak alongside All-time record.
+  // 3. Hero gauge legend displays canonical retained fleet peak across every window (no window-relative peak split).
   const dualGaugeDoc=structuredClone(v7NonMidnight);
   chart('open_circuits',dualGaugeDoc).series[0].peaks.hour={fleet_peak:174e6,fleet_peak_at:dualGaugeDoc.end-3600,fleet_peak_relays:240,current_is_record:false};
   chart('open_circuits',dualGaugeDoc).series[0].peaks.day={fleet_peak:128e6,fleet_peak_at:dualGaugeDoc.end-86400,fleet_peak_relays:240,current_is_record:false};
   chart('open_circuits',dualGaugeDoc).series[0].values=chart('open_circuits',dualGaugeDoc).series[0].values.map(([t],i)=>[t,i===23?18.6e6:10e6]);
   chart('open_circuits',dualGaugeDoc).series[0].history.daily=chart('open_circuits',dualGaugeDoc).series[0].history.daily.map(([t],i)=>[t,i===0?128e6:12e6,240,1,true]);
   const dualGaugeHtml=application('?view=overview',dualGaugeDoc).app.markup();
-  assert.match(dualGaugeHtml,/Open circuits \(100% = 18\.6M \(24h\) · 128M \(all-time\)\)/);
-  const allGaugeHtml=application('?view=overview&hero_range=all',dualGaugeDoc).app.markup();
-  assert.match(allGaugeHtml,/Open circuits \(128M peak\)/);
+  assert.match(dualGaugeHtml,/Open circuits \(100% = 174M\)/);
+  const allGaugeHtml=application('?view=overview&range=all',dualGaugeDoc).app.markup();
+  assert.match(allGaugeHtml,/Open circuits \(100% = 174M\)/);
+  if(chart('open_connections',dualGaugeDoc)){
+   assert.match(dualGaugeHtml,/gauge-dotted-key"><\/i>Open incoming OR \(100% = /);
+  }
 
-  // 4 & 5. Multi-chart card surfaces .card-alert-callout inside .card-context, prefixes .primary-label, and excludes hidden/gauge series from .child-strip.
+  // 4 & 5. Multi-chart Overview card surfaces .card-alert-callout, compact .overview-stats + footer .child-pill-list, and excludes hidden/gauge series from child pills.
   const hiddenPolluteDoc=makeAlertDataset(childHeroDoc,'day',['neutral','neutral','neutral','neutral','neutral','neutral']);
   const otherPost=chart('directory_requests',hiddenPolluteDoc).series.find(s=>s.key==='other_post');
   const ocGauge=chart('open_circuits',hiddenPolluteDoc).series[0];
@@ -3229,25 +3266,24 @@ copyCtrl.app.start();
   hiddenPolluteCtrl.app.start();
   const dirArtEl=hiddenPolluteCtrl.browser.document.getElementById('family-directory');
   const dirArtHtml=hiddenPolluteCtrl.page.innerHTML.match(/<article id="family-directory"[\s\S]*?<\/article>/)[0];
-  assert.match(dirArtHtml,/class="primary-label">Primary chart: Directory request mix — HSDir GET requests</);
+  assert.match(dirArtHtml,/class="overview-stats"[\s\S]*class="overview-stat-label">Last 1h<\/div>[\s\S]*class="overview-stat-label">24h avg<\/div>/);
   const calloutEl=dirArtEl.querySelector('.card-alert-callout');
   assert.ok(calloutEl&&calloutEl.getAttribute('class').includes('callout-high'));
   const calloutHtml=dirArtHtml.match(/<div class="card-alert-callout[\s\S]*?<\/ul><\/div>/)[0];
   assert.match(calloutHtml,/HSDir GET request handling: Descriptor not found →/);
   assert.match(calloutHtml,/1h: .* \(100th pct\)/);
   assert.match(calloutHtml,/Directory flood counters: BEGIN_DIR lifetime-limit refusals →/);
-  assert.match(dirArtHtml,/Family charts \(5 · rolling 24h status\)/);
+  assert.match(dirArtHtml,/class="child-pill-list" aria-label="Directory floods child charts"/);
   assert.equal(dirArtEl.querySelector('[data-chart="directory_requests"]').getAttribute('class'),'child-pill neutral','hidden other_post never turns primary child pill gold');
   assert.equal(hiddenPolluteCtrl.browser.document.getElementById('family-circuits').querySelector('[data-chart="open_circuits"]').getAttribute('class'),'child-pill neutral','gauge open_circuits never turns child pill gold');
 
-  // 6, 7, 8. Short-history reference labels, neutral short-window 7d comparison badge, and informative invalid coverage reason.
-  const dirReqOvHtml=application('?view=overview&range=7d',v7NonMidnight).app.markup();
-  const dirCardChunk=dirReqOvHtml.match(/<article id="family-directory"[\s\S]*?<\/article>/)[0];
+  // 6, 7, 8. Short-history reference labels in Explorer, neutral short-window 7d comparison badge, and informative invalid coverage reason.
+  const dirReqExpHtml=application('?view=explorer&chart=directory_requests&range=7d',v7NonMidnight).app.markup();
   const dirPrimRef=chart('directory_requests',v7NonMidnight).series.find(s=>s.key==='hs_get').reference;
-  assert.match(dirCardChunk,new RegExp(`Reference average \\(${dirPrimRef.hour.n}h\\):`));
-  assert.match(dirCardChunk,new RegExp(`Reference average \\(${dirPrimRef.day.n}d\\):`));
-  assert.match(dirCardChunk,/Available reference:/);
-  assert.doesNotMatch(dirCardChunk,/18-month average:|18-month reference:/);
+  assert.match(dirReqExpHtml,new RegExp(`Reference average \\(${dirPrimRef.hour.n}h\\):`));
+  assert.match(dirReqExpHtml,new RegExp(`Reference average \\(${dirPrimRef.day.n}d\\):`));
+  assert.match(dirReqExpHtml,/Available reference:/);
+  assert.doesNotMatch(dirReqExpHtml,/18-month average:|18-month reference:/);
   const short7dDoc=structuredClone(v7NonMidnight);
   const short7dTr=chart('transport_rejections',short7dDoc);
   short7dTr.series.find(s=>s.key===short7dTr.primary_series).historical_averages.seven_days.comparison=comparison(7,100);
@@ -3338,8 +3374,8 @@ copyCtrl.app.start();
   const unvFixesHtml=application('?view=fixes',allUnverifiedDoc).app.markup();
   assert.match(unvFixesHtml,/240 relays total · 240 unrecorded[\s\S]*?Version not recorded[\s\S]*?Unrecorded[\s\S]*?240/);
   const v7MethodsHtml=application('?view=methods',v7NonMidnight).app.markup();
-  assert.match(v7MethodsHtml,/offering the same seven <b>Window<\/b> options/);
-  assert.match(v7MethodsHtml,/selecting any daily window \(<b>Last 7 days<\/b>, <b>Last 1 month<\/b>, <b>Last 3 months<\/b>, <b>Last 6 months<\/b>, <b>Last 12 months<\/b>, or <b>All time<\/b>\) updates Hero KPIs/);
+  assert.match(v7MethodsHtml,/single global <b>Time range<\/b> control/);
+  assert.match(v7MethodsHtml,/Hero live KPIs stay on the latest 1-hour telemetry even when zooming the Hero plot to daily ranges/);
 
   // 12. Hero mitigated-rate % of peak, all-KPI percentiles (24h & 7d), apples-to-apples rateRank, gauge neutrality, and tooltip peak share.
   assert.ok(latestCss.includes('.hero-kpi-pct')&&latestCss.includes('.hero-kpi-pct-note'),
@@ -3377,13 +3413,15 @@ copyCtrl.app.start();
   assert.equal(ui.prepareHeroPlot(peakDoc,'7d',false).ratePeak,200);
   assert.equal(ui.prepareHeroPlot(peakDoc,'7d',true).ratePeak,1000);
   const peak24Html=application('?view=overview',peakDoc).app.markup();
-  assert.match(peak24Html,/Latest 1h mitigated rate<\/div><div class="hero-kpi-value neutral">30 <small>events\/s<\/small><\/div><div class="hero-kpi-meta">25% of 120 peak \(1h record\)<\/div><div class="hero-kpi-pct">/);
+  assert.match(peak24Html,/Mitigated rate \(1h\)<\/div><div class="hero-kpi-value neutral" title="30 events\/s">30 <small>events\/s<\/small><\/div><div class="hero-kpi-meta" title="25% of 120 events\/s peak \(1h record\)">25% of 120 peak \(1h record\)<\/div><div class="hero-kpi-pct">/);
   const peak24HsHtml=application('?view=overview&hero_hsdir=1',peakDoc).app.markup();
-  assert.match(peak24HsHtml,/Latest 1h mitigated &amp; flood rate<\/div><div class="hero-kpi-value neutral">300 <small>events\/s<\/small><\/div><div class="hero-kpi-meta">50% of 600 peak \(1h record\)<\/div><div class="hero-kpi-pct">/);
-  const peak7Html=application('?view=overview&hero_range=7d',peakDoc).app.markup();
-  assert.match(peak7Html,/Latest UTC day mitigated rate<\/div><div class="hero-kpi-value neutral">25 <small>events\/s<\/small><\/div><div class="hero-kpi-meta">12\.5% of 200 peak \(24h record\)<\/div><div class="hero-kpi-pct">/);
-  const peak7HsHtml=application('?view=overview&hero_range=7d&hero_hsdir=1',peakDoc).app.markup();
-  assert.match(peak7HsHtml,/Latest UTC day mitigated &amp; flood rate<\/div><div class="hero-kpi-value neutral">100 <small>events\/s<\/small><\/div><div class="hero-kpi-meta">10% of 1,000 peak \(24h record\)<\/div><div class="hero-kpi-pct">/);
+  assert.match(peak24HsHtml,/Mitigated &amp; flood rate \(1h\)<\/div><div class="hero-kpi-value neutral" title="300 events\/s">300 <small>events\/s<\/small><\/div><div class="hero-kpi-meta" title="50% of 600 events\/s peak \(1h record\)">50% of 600 peak \(1h record\)<\/div><div class="hero-kpi-pct">/);
+  const peakDailyDoc=toV6Data(peakDoc);
+  peakDailyDoc.end+=13*3600;peakDailyDoc.start+=13*3600;
+  const peak7Html=application('?view=overview&range=7d',peakDailyDoc).app.markup();
+  assert.match(peak7Html,/Mitigated rate \(UTC day\)<\/div><div class="hero-kpi-value neutral" title="25 events\/s">25 <small>events\/s<\/small><\/div><div class="hero-kpi-meta" title="12\.5% of 200 events\/s peak \(24h record\)">12\.5% of 200 peak \(24h record\)<\/div><div class="hero-kpi-pct">/);
+  const peak7HsHtml=application('?view=overview&range=7d&hero_hsdir=1',peakDailyDoc).app.markup();
+  assert.match(peak7HsHtml,/Mitigated &amp; flood rate \(UTC day\)<\/div><div class="hero-kpi-value neutral" title="100 events\/s">100 <small>events\/s<\/small><\/div><div class="hero-kpi-meta" title="10% of 1,000 events\/s peak \(24h record\)">10% of 1,000 peak \(24h record\)<\/div><div class="hero-kpi-pct">/);
   assert.match(inspectHero(peakDoc,'24h',['End']).steps[0].tooltipHtml,/Total active rate<\/span><span>300 events\/s \(50% of peak\)<\/span>/);
   const partialPeakDoc=structuredClone(peakDoc);
   for(const row of chart('directory_rejections',partialPeakDoc).series[0].history.daily){if(row[0]===peakDayEnd){row[1]=null;row[4]=false;}}
@@ -3413,7 +3451,8 @@ copyCtrl.app.start();
   assert.equal(a2aHs.rateRank.rank,42,'5500+500 ranks at 42nd percentile across the 25 matching days (10 less + 0.5*1 tie / 25), not falsely >=90th');
   assert.equal(a2aNoHs.rateRank.n,225,'hero_hsdir=0 retains full 225-day matching baseline');
   assert.ok(a2aNoHs.rateRank.rank>90,'500 vs 200 days at 100 and 24 ties at 500 ranks >90th independently');
-  const a2aHsHtml=application('?view=overview&hero_range=7d&hero_hsdir=1',a2aDoc).app.markup();
+  const a2aDailyDoc=toV6Data(a2aDoc);
+  const a2aHsHtml=application('?view=overview&range=7d&hero_hsdir=1',a2aDailyDoc).app.markup();
   assert.match(a2aHsHtml,/42nd percentile/);
   assert.doesNotMatch(a2aHsHtml,/class="percentile (elevated|high)"[^>]*>[^<]*percentile<\/span>/);
 
@@ -3436,7 +3475,7 @@ copyCtrl.app.start();
   const hasIncState=!!(chart('incoming_connections',stateHeroDoc)||chart('open_connections',stateHeroDoc));
   const highHeroHtml=application('?view=overview',stateHeroDoc).app.markup();
   assert.equal((highHeroHtml.match(/class="hero-kpi-pct"/g)||[]).length,hasIncState?5:3,'all numeric hero KPIs render percentile badges in 24h');
-  assert.match(highHeroHtml,/Latest 1h mitigated rate[\s\S]*?<div class="hero-kpi-value neutral">9,999 <small>events\/s<\/small><\/div>[\s\S]*?<span class="percentile high"[^>]*>100th percentile<\/span>/);
+  assert.match(highHeroHtml,/Mitigated rate \(1h\)[\s\S]*?<div class="hero-kpi-value neutral" title="9,999 events\/s">9,999 <small>events\/s<\/small><\/div>[\s\S]*?<span class="percentile high"[^>]*>100th percentile<\/span>/);
   assert.match(highHeroHtml,/Open circuits \(1h mean\)[\s\S]*?<span class="percentile neutral"[^>]*>100th percentile<\/span>/,'open circuits stays neutral at 100th');
   assert.match(highHeroHtml,/Stalled BEGIN_DIR \(1h mean\)[\s\S]*?<span class="percentile neutral"[^>]*>99th percentile<\/span>/,'stalled BEGIN_DIR stays neutral at 99th');
   // 96th percentile with n=25 -> .elevated.
@@ -3447,22 +3486,23 @@ copyCtrl.app.start();
    }
   }
   const elevHeroHtml=application('?view=overview',stateHeroDoc).app.markup();
-  assert.match(elevHeroHtml,/Latest 1h mitigated rate[\s\S]*?<span class="percentile elevated"[^>]*>96th percentile<\/span>/);
+  assert.match(elevHeroHtml,/Mitigated rate \(1h\)[\s\S]*?<span class="percentile elevated"[^>]*>96th percentile<\/span>/);
   // Small baseline (n=10 < 20) uses .unknown + (10h) note.
   for(const c of stateHeroDoc.charts)if(c.kind.startsWith('counter_'))for(const s of c.series){
    if(s.key==='conn_rejected')s.history.sampled_hour=Array.from({length:10},(_,k)=>[stateHeroDoc.reference_window.start+(k+1)*21600,k+1,240,1,true]);
   }
   const shortHeroHtml=application('?view=overview',stateHeroDoc).app.markup();
-  assert.match(shortHeroHtml,/Latest 1h mitigated rate[\s\S]*?<span class="percentile unknown"[^>]*>100th percentile<\/span> <span class="hero-kpi-pct-note">\(10h\)<\/span>/);
+  assert.match(shortHeroHtml,/Mitigated rate \(1h\)[\s\S]*?<span class="percentile unknown"[^>]*>100th percentile<\/span> <span class="hero-kpi-pct-note">\(10h\)<\/span>/);
   // Flat zero reference renders Percentile — (.flat).
   for(const c of stateHeroDoc.charts)if(c.kind.startsWith('counter_'))for(const s of c.series){
    s.values=s.values.map(([t])=>[t,0]);
    if(Array.isArray(s.history.sampled_hour))s.history.sampled_hour=Array.from({length:40},(_,k)=>[stateHeroDoc.reference_window.start+(k+1)*21600,0,240,1,true]);
   }
-  assert.match(application('?view=overview',stateHeroDoc).app.markup(),/Latest 1h mitigated rate[\s\S]*?<span class="percentile flat"[^>]*>Percentile —<\/span>/);
-  // Non-midnight 7d gauge ranks completed UTC day row rather than rolling current.day; midnight 7d uses reference.day.
-  const nmGaugeDoc=structuredClone(v7NonMidnight);
-  const nmDayT=Math.floor(nmGaugeDoc.end/86400)*86400;
+  assert.match(application('?view=overview',stateHeroDoc).app.markup(),/Mitigated rate \(1h\)[\s\S]*?<span class="percentile flat"[^>]*>Percentile —<\/span>/);
+  // Non-midnight daily 7d gauge ranks completed UTC day row rather than rolling current.day; midnight 7d uses reference.day.
+  const nmGaugeDoc=structuredClone(toV6Data(v7NonMidnight));
+  const nmDayT=nmGaugeDoc.end;
+  nmGaugeDoc.end+=13*3600;nmGaugeDoc.start+=13*3600;
   const nmOc=chart('open_circuits',nmGaugeDoc).series[0];
   nmOc.history.daily=Array.from({length:26},(_,k)=>{
    const t=nmGaugeDoc.reference_window.start+(k+1)*86400;
@@ -3474,12 +3514,12 @@ copyCtrl.app.start();
   if(nmOpenConn){nmOpenConn.history.daily=structuredClone(nmOc.history.daily);nmOpenConn.reference.day=structuredClone(nmOc.reference.day);}
   assert.equal(ui.prepareHeroPlot(nmGaugeDoc,'7d',false).gauges.openCircuits.latestRank.rank,8);
   const hasIncNm=!!(chart('incoming_connections',nmGaugeDoc)||chart('open_connections',nmGaugeDoc));
-  const nmGaugeHtml=application('?view=overview&hero_range=7d',nmGaugeDoc).app.markup();
+  const nmGaugeHtml=application('?view=overview&range=7d',nmGaugeDoc).app.markup();
   assert.equal((nmGaugeHtml.match(/class="hero-kpi-pct"/g)||[]).length,hasIncNm?5:3,'all numeric hero KPIs render percentile badges in 7d');
-  assert.match(nmGaugeHtml,/Open circuits \(UTC day mean\)[\s\S]*?<div class="hero-kpi-value neutral">250 <small>circuits<\/small><\/div>[\s\S]*?<span class="percentile neutral"[^>]*>8th percentile<\/span>/);
+  assert.match(nmGaugeHtml,/Open circuits \(UTC day mean\)[\s\S]*?<div class="hero-kpi-value neutral" title="250 circuits">250 <small>circuits<\/small><\/div>[\s\S]*?<span class="percentile neutral"[^>]*>8th percentile<\/span>/);
   const midGaugeDoc=structuredClone(nmGaugeDoc);
   midGaugeDoc.end=nmDayT;midGaugeDoc.start=nmDayT-86400;
-  assert.match(application('?view=overview&hero_range=7d',midGaugeDoc).app.markup(),/Open circuits \(24h mean\)[\s\S]*?<span class="percentile neutral"[^>]*>99th percentile<\/span>/);
+  assert.match(application('?view=overview&range=7d',midGaugeDoc).app.markup(),/Open circuits \(24h mean\)[\s\S]*?<span class="percentile neutral"[^>]*>99th percentile<\/span>/);
 
   // 13. Hero Window selector (1mo / 3mo / 6mo / 12mo): calendar bounds, bar vs area, tooltips, URL/popstate/replaceRelease, and alertExploreRange.
   assert.deepEqual(ui.HERO_HOURLY_LEFT_RANGES,['24h','7d','1mo','3mo','6mo','12mo']);
@@ -3520,39 +3560,42 @@ copyCtrl.app.start();
   assert.equal(ui.prepareHeroPlot(leapHeroDoc,'6mo',true).range,'6mo');
   assert.equal(ui.prepareHeroPlot(leapHeroDoc,'12mo',true).range,'12mo');
 
-  // Window-normalized gauge scalePeak and tooltip "${range} peak" on 1mo, 6mo, 12mo + bar vs area rendering.
+  // Canonical fleet-record gauge scalePeak and tooltip "${pct} of peak" on 1mo, 6mo, 12mo + bar vs area rendering.
   const winPeakDoc=structuredClone(v7NonMidnight);
   const wpOc=chart('open_circuits',winPeakDoc).series[0];
   const wpEndDay=Math.floor(winPeakDoc.end/86400)*86400;
   wpOc.peaks.day.fleet_peak=1e6;
+  wpOc.peaks.hour.fleet_peak=1e6;
+  wpOc.values=wpOc.values.map(([t])=>[t,200]);
   wpOc.history.daily=wpOc.history.daily.map(row=>{
    if(row[0]===wpEndDay-45*86400)return [row[0],500,104,1,true];
    if(row[0]===wpEndDay-220*86400)return [row[0],800,104,1,true];
-   return row[0]>=wpEndDay-400*86400?[row[0],200,104,1,true]:row;
+   return row[4]?[row[0],200,104,1,true]:row;
   });
-  for(const [r,expPeak,expShare] of [['1mo',200,'100%'],['6mo',500,'40%'],['12mo',800,'25%']]){
+  for(const [r,expWinPeak] of [['1mo',200],['6mo',500],['12mo',800]]){
    const prep=ui.prepareHeroPlot(winPeakDoc,r,true);
    assert.equal(prep.range,r);
-   assert.equal(prep.gauges.openCircuits.windowPeak,expPeak);
-   assert.equal(prep.gauges.openCircuits.scalePeak,expPeak,`${r} normalizes gauge scalePeak to windowPeak`);
+   assert.equal(prep.gauges.openCircuits.windowPeak,expWinPeak);
+   assert.equal(prep.gauges.openCircuits.scalePeak,1e6,`${r} normalizes gauge scalePeak to canonical retained fleet peak`);
    const plotEl=element(800);
-   application(`?view=overview&hero_range=${r}`,winPeakDoc).app.drawHero(plotEl,r,'linear',true);
+   application(`?view=overview&range=${r}`,winPeakDoc).app.drawHero(plotEl,r,'linear',true);
    assert.match(plotEl.innerHTML,new RegExp(`hero-missing-${r}-l-1`));
    if(r==='1mo')assert.match(plotEl.innerHTML,/class="hero-rate-bar"/);
    else assert.match(plotEl.innerHTML,/class="hero-rate-area"/);
-   assert.match(inspectHero(winPeakDoc,r,['End']).steps[0].tooltipHtml,new RegExp(`Open circuits: 200 \\(&lt;0\\.1%, ${expShare} of ${r} peak\\)`));
+   assert.match(inspectHero(winPeakDoc,r,['End']).steps[0].tooltipHtml,/Open circuits: 200 \(&lt;0\.1% of peak\)/);
   }
 
   // Interactive click, URL, popstate, and replaceRelease across 1mo/6mo/12mo.
   const winCtrl=application('?view=overview',v7NonMidnight,'1',releaseContext(v7NonMidnight,'win-v7',()=>v7NonMidnight.end));
   winCtrl.app.start();
-  click(winCtrl,'[data-hero-range]',{heroRange:'1mo'});
+  click(winCtrl,'[data-all-range]',{allRange:'1mo'});
+  assert.equal(winCtrl.app.getState().range,'1mo');
   assert.equal(winCtrl.app.getState().heroRange,'1mo');
-  assert.equal(new URLSearchParams(winCtrl.browser.location.search).get('hero_range'),'1mo');
+  assert.equal(new URLSearchParams(winCtrl.browser.location.search).get('range'),'1mo');
   assert.ok(winCtrl.browser.document.querySelector('[data-hero-panel="1mo"]'));
-  click(winCtrl,'[data-hero-range]',{heroRange:'6mo'});
+  click(winCtrl,'[data-all-range]',{allRange:'6mo'});
   assert.equal(winCtrl.app.getState().heroRange,'6mo');
-  click(winCtrl,'[data-hero-range]',{heroRange:'12mo'});
+  click(winCtrl,'[data-all-range]',{allRange:'12mo'});
   assert.equal(winCtrl.app.getState().heroRange,'12mo');
   winCtrl.app.replaceRelease(v6Data,releaseContext(v6Data,'win-v6',()=>v6Data.end));
   assert.equal(winCtrl.app.getState().heroRange,'12mo','v7->v6 preserves 12mo heroRange');
@@ -3561,13 +3604,13 @@ copyCtrl.app.start();
   winCtrl.back();
   assert.equal(winCtrl.app.getState().heroRange,'6mo','popstate restores 6mo heroRange');
 
-  // Alert deep-link range maps to 1mo/6mo/12mo when configured, and falls back to 7d/default when absent.
-  const alertRangeDoc=makeAlertDataset(v7NonMidnight,'day',['high','neutral','neutral','neutral','neutral','neutral']);
-  const alert1moHtml=application('?view=overview&hero_range=1mo',alertRangeDoc).app.markup();
+  // Alert deep-link range maps to 24h on hourly releases, and to active range (1mo/all/custom) on daily-only bundles.
+  const alertRangeDoc=makeAlertDataset(toV6Data(v7NonMidnight),'day',['high','neutral','neutral','neutral','neutral','neutral']);
+  const alert1moHtml=application('?view=overview&range=1mo',alertRangeDoc).app.markup();
   assert.match(alert1moHtml,/class="hero-alert-detail"[^>]*data-range="1mo"/);
-  const alertAllHtml=application('?view=overview&hero_range=all',alertRangeDoc).app.markup();
+  const alertAllHtml=application('?view=overview&range=all',alertRangeDoc).app.markup();
   assert.match(alertAllHtml,/class="hero-alert-detail"[^>]*data-range="all"/);
-  const customTrAlert=structuredClone(toV6Data(alertRangeDoc));
+  const customTrAlert=structuredClone(alertRangeDoc);
   customTrAlert.time_ranges={
    version:1,default_range:'7d',legacy_aliases:{},card_slots:{fallback_dynamic:'7d',fixed:['6mo','all']},
    periods:[
@@ -3581,7 +3624,7 @@ copyCtrl.app.start();
    if(s.relay_counts)s.relay_counts={day:s.relay_counts.day,seven_days:s.relay_counts.seven_days,six_months:s.relay_counts.six_months,all_time:s.relay_counts.all_time};
   }
   const fallbackAlert12Html=application('?view=overview&hero_range=12mo',customTrAlert).app.markup();
-  assert.match(fallbackAlert12Html,/class="hero-alert-detail"[^>]*data-range="7d"/,'missing 12mo period falls back to 7d');
+  assert.match(fallbackAlert12Html,/class="hero-alert-detail"[^>]*data-range="7d"/,'missing 12mo period falls back to default 7d');
   const customAllIdAlert=structuredClone(makeAlertDataset(v7NonMidnight,'day',['high','neutral','neutral','neutral','neutral','neutral']));
   const archiveAllPeriod={...customAllIdAlert.time_ranges.periods.find(p=>p.window.unit==='all_time'),id:'archive'};
   customAllIdAlert.time_ranges={
@@ -3596,8 +3639,19 @@ copyCtrl.app.start();
    s.historical_averages={six_months:s.historical_averages.six_months,all_time:s.historical_averages.all_time};
    if(s.relay_counts)s.relay_counts={hour:s.relay_counts.hour,day:s.relay_counts.day,six_months:s.relay_counts.six_months,all_time:s.relay_counts.all_time};
   }
-  const archiveAlertAllHtml=application('?view=overview&hero_range=all',customAllIdAlert).app.markup();
-  assert.match(archiveAlertAllHtml,/class="hero-alert-detail"[^>]*data-range="archive"/,'All time alert deep-link resolves noncanonical all_time period id');
+  const archiveAlertAllHtml=application('?view=overview&range=archive',customAllIdAlert).app.markup();
+  assert.match(archiveAlertAllHtml,/class="hero-alert-detail"[^>]*data-range="24h"/,'hourly release always deep-links live 1h alerts to 24h');
+  const archiveDailyDoc=toV6Data(customAllIdAlert);
+  const p7DailyAlert=structuredClone(v6Data.time_ranges.periods.find(p=>p.id==='7d'));
+  archiveDailyDoc.time_ranges.periods.unshift(p7DailyAlert);
+  archiveDailyDoc.time_ranges.default_range='7d';
+  archiveDailyDoc.time_ranges.card_slots={fallback_dynamic:'7d',fixed:['6mo','archive']};
+  for(const c of archiveDailyDoc.charts)for(const s of c.series){
+   s.historical_averages.seven_days=structuredClone(s.historical_averages.six_months);
+   if(s.relay_counts)s.relay_counts.seven_days=structuredClone(s.relay_counts.six_months);
+  }
+  const archiveAlertDailyHtml=application('?view=overview&range=archive',archiveDailyDoc).app.markup();
+  assert.match(archiveAlertDailyHtml,/class="hero-alert-detail"[^>]*data-range="archive"/,'daily All time alert deep-link resolves noncanonical all_time period id');
 
   // 14. Incoming OR connections + open_connections + Option A / Option B thresholds.
   const buildFullHeroDoc=(src,{withThresholds=true}={})=>{
@@ -3681,17 +3735,17 @@ copyCtrl.app.start();
    return doc;
   };
 
-  // Legacy dataset lacking both incoming_connections and open_connections renders classic 4-tile grid.
+  // Legacy dataset lacking both incoming_connections and open_connections renders 3-tile grid.
   const legacy4Doc=structuredClone(v7NonMidnight);
   legacy4Doc.charts=legacy4Doc.charts.filter(c=>c.id!=='incoming_connections'&&c.id!=='open_connections');
   for(const f of legacy4Doc.families)f.children=f.children.filter(id=>id!=='incoming_connections'&&id!=='open_connections');
   delete legacy4Doc.dos_thresholds;
   const legacy4Html=application('?view=overview',legacy4Doc).app.markup();
-  assert.doesNotMatch(legacy4Html,/hero-kpi-6|Incoming OR connections|Open incoming OR|Tor trigger thresholds/);
-  assert.match(legacy4Html,/class="hero-kpi-grid"/);
+  assert.doesNotMatch(legacy4Html,/hero-kpi-6|hero-kpi-5|Incoming OR|Open incoming OR|Tor trigger thresholds/);
+  assert.match(legacy4Html,/class="hero-kpi-grid hero-kpi-3"/);
   assert.match(legacy4Html,/class="hero-thresholds-grid single-col"[\s\S]*Reference rate percentiles/);
 
-  // Full 15-chart dataset renders 6-tile grid, neutral incoming/open KPIs, breakdown, non-alerting childStrip, Family 01 context card, and Option A + B thresholds.
+  // Full 15-chart dataset renders 5-tile grid, 3-gauge Hero plot (with Open incoming OR dotted cyan), neutral incoming/open KPIs, breakdown, non-alerting child pills, Family 01 incoming-summary-line, and Option A + B thresholds.
   const fullHeroDoc=makeAlertDataset(buildFullHeroDoc(v7NonMidnight,{withThresholds:true}),'hour',['neutral','neutral','neutral','neutral','neutral','neutral']);
   // Re-apply high percentiles to incoming_connections & open_connections to verify they never trigger alerts!
   for(const cid of ['incoming_connections','open_connections']){
@@ -3705,22 +3759,30 @@ copyCtrl.app.start();
   assert.equal(prepFull.incomingConnections.accepted.values[23],300);
   assert.equal(prepFull.incomingConnections.rejected.values[23],100);
   assert.equal(prepFull.openConnections.values[23],12000);
+  assert.equal(prepFull.gauges.openConnections.values[23],12000);
   assert.equal(prepFull.families.find(f=>f.id==='transport').rows[23].state,'neutral','incoming_connections at 100th pct never alerts Family 01');
   assert.ok(!prepFull.vectors.some(v=>v.sources?.some?.(src=>src?.c?.id==='incoming_connections')),'incoming_connections excluded from HERO_VECTORS');
   assert.equal(prepFull.familyThresholds.length,6);
   assert.ok(isFinite(prepFull.rateRank.p90Fleet)&&isFinite(prepFull.rateRank.p99Fleet));
 
+  const fullHeroPlotEl=element(800);
+  application('?view=overview',fullHeroDoc).app.drawHero(fullHeroPlotEl,'24h','linear',true);
+  assert.match(fullHeroPlotEl.innerHTML,/class="hero-gauge-series"[^>]*stroke="#48d9ef"[^>]*stroke-dasharray="2 3"/,'3rd gauge openConnections renders cyan dotted line');
+
   const fullOvCtrl=application('?view=overview',fullHeroDoc);
   fullOvCtrl.app.start();
   const fullOvHtml=fullOvCtrl.page.innerHTML;
-  assert.match(fullOvHtml,/class="hero-kpi-grid hero-kpi-6"/);
-  assert.equal((fullOvHtml.match(/class="hero-kpi-pct"/g)||[]).length,5,'6-tile grid renders 5 percentile badges');
-  assert.match(fullOvHtml,/Incoming OR connections \(1h\)<\/div><div class="hero-kpi-value neutral">400 <small>attempts\/s<\/small><\/div><div class="hero-kpi-breakdown">Accepted: 300\/s · Rejected: 100\/s \(25% rejected\)<\/div><div class="hero-kpi-meta">50% of 800 peak \(1h record\)<\/div><div class="hero-kpi-pct"><span class="percentile neutral"/);
-  assert.match(fullOvHtml,/Open incoming OR \(1h mean\)<\/div><div class="hero-kpi-value neutral">12,000 <small>connections<\/small><\/div><div class="hero-kpi-meta">50% of 24,000 peak \(1h record\)<\/div><div class="hero-kpi-pct"><span class="percentile neutral"/);
-  assert.match(fullOvHtml,/0 of 6 <small>families ≥90th pct<\/small>.*No qualifying family alerts/);
+  assert.match(fullOvHtml,/class="hero-kpi-grid hero-kpi-5"/);
+  assert.equal((fullOvHtml.match(/class="hero-kpi-pct"/g)||[]).length,5,'5-tile grid renders 5 percentile badges');
+  assert.match(fullOvHtml,/Incoming OR \(1h\)<\/div><div class="hero-kpi-value neutral" title="400 attempts\/s">400 <small>attempts\/s<\/small><\/div><div class="hero-kpi-breakdown" title="Accepted: 300\/s · Rejected: 100\/s">Acc: 300\/s · Rej: 100\/s \(25%\)<\/div><div class="hero-kpi-meta" title="50% of 800 attempts\/s peak \(1h record\)">50% of 800 peak \(1h record\)<\/div><div class="hero-kpi-pct"><span class="percentile neutral"/);
+  assert.match(fullOvHtml,/Open circuits \(1h mean\)[\s\S]*?\(fleet peak\)/);
+  assert.match(fullOvHtml,/Open incoming OR \(1h mean\)<\/div><div class="hero-kpi-value neutral" title="12,000 connections">12K <small>connections<\/small><\/div><div class="hero-kpi-meta" title="18\.75% of 64,000 connections \(fleet peak\)">18\.75% of 64K \(fleet peak\)<\/div><div class="hero-kpi-pct"><span class="percentile neutral"/);
+  assert.match(fullOvHtml,/Stalled BEGIN_DIR \(1h mean\)[\s\S]*?\(fleet peak\)/);
+  assert.match(fullOvHtml,/no DoS alert families triggered \(0 of 6 ≥90th pct\)/);
+  assert.match(fullOvHtml,/gauge-dotted-key"><\/i>Open incoming OR \(100% = 64K\)/);
   assert.equal(ui.prepareHeroPlot(zeroExitDoc,'24h',true).familyThresholds.length,5,'inactive 0-Exit family is omitted from familyThresholds');
 
-  // Family 01 childStrip pills stay neutral (never elevated/high or unknown when measured) and incoming_context_card renders cleanly.
+  // Family 01 child pills stay neutral (never elevated/high or unknown when measured) and incoming-summary-line renders cleanly.
   const trArticle=fullOvCtrl.browser.document.getElementById('family-transport');
   const trPills=fullOvCtrl.browser.document.querySelectorAll('.child-pill').filter(n=>n.offset>=trArticle.contentStart&&n.offset<trArticle.contentEnd);
   const incPill=trPills.find(n=>n.dataset.chart==='incoming_connections');
@@ -3728,20 +3790,20 @@ copyCtrl.app.start();
   assert.equal(incPill.getAttribute('class'),'child-pill neutral');
   assert.equal(openConnPill.getAttribute('class'),'child-pill neutral');
   const trCardHtml=fullOvHtml.match(/<article id="family-transport"[\s\S]*?<\/article>/)[0];
-  assert.match(trCardHtml,/class="incoming-context-card"[\s\S]*<th>Last hour<\/th><th>24h<\/th>/);
-  assert.match(trCardHtml,/Total attempts<\/th><td>400 attempts\/s<div class="incoming-cell-meta">50% of peak · 100th pct<\/div><\/td><td>800 attempts\/s<div class="incoming-cell-meta">25% of peak · 100th pct<\/div><\/td>/);
-  assert.match(trCardHtml,/Accepted<\/th><td>300 attempts\/s<div class="incoming-cell-meta">50% of peak · 100th pct<\/div><\/td><td>600 attempts\/s<div class="incoming-cell-meta">25% of peak · 100th pct<\/div><\/td>/);
-  assert.match(trCardHtml,/Rejected<\/th><td>100 attempts\/s · 25% of total<div class="incoming-cell-meta">50% of peak · 100th pct<\/div><\/td><td>200 attempts\/s · 25% of total<div class="incoming-cell-meta">25% of peak · 100th pct<\/div><\/td>/);
-  assert.match(trCardHtml,/Open incoming OR<\/th><td>12,000 connections<div class="incoming-cell-meta">50% of peak · 100th pct<\/div><\/td><td>16,000 connections<div class="incoming-cell-meta">25% of peak · 100th pct<\/div><\/td>/);
-  assert.match(trCardHtml,/<p class="incoming-context-note">Rejected counts all received OR connections closed by Tor \(rate, concurrent-IP, and other OR rejections\), so it can slightly exceed the Connection-rate rule headline alone\.<\/p>/);
+  assert.match(trCardHtml,/class="incoming-summary-line"/);
+  assert.match(trCardHtml,/Incoming OR \(1h\): <b>400\/s<\/b>/);
+  assert.match(trCardHtml,/Acc: <b>300\/s<\/b>/);
+  assert.match(trCardHtml,/Rej: <b>100\/s<\/b> \(25%\)/);
+  assert.match(trCardHtml,/Open OR: <b>12K<\/b>/);
+  assert.match(trCardHtml,/Total: 400 attempts\/s · Accepted: 300 attempts\/s · Rejected: 100 attempts\/s \(25% of total\) · Open incoming OR: 12,000 connections/);
   const incExploreLink=trArticle.querySelector('[data-chart="incoming_connections"]');
   assert.equal(incExploreLink.dataset.chart,'incoming_connections');
-  assert.notEqual(incExploreLink,incPill,'card-context deep link precedes child-strip pill');
+  assert.notEqual(incExploreLink,incPill,'incoming-summary-line deep link precedes child-pill-list');
   fullOvCtrl.events.get('click')({target:incExploreLink,button:0,preventDefault(){}});
   assert.equal(fullOvCtrl.app.getState().view,'explorer');
   assert.equal(fullOvCtrl.app.getState().chartId,'incoming_connections');
 
-  // Invalid incoming_connections still falls back to grey 'unknown' pill in childStrip.
+  // Invalid incoming_connections still falls back to grey 'unknown' pill in child-pill-list.
   const unknownIncDoc=structuredClone(fullHeroDoc);
   for(const s of chart('incoming_connections',unknownIncDoc).series)s.current.hour.valid=false;
   const unknownIncHtml=application('?view=overview',unknownIncDoc);
@@ -3750,10 +3812,9 @@ copyCtrl.app.start();
   const unkIncPill=unknownIncHtml.browser.document.querySelectorAll('.child-pill').find(n=>n.offset>=unkTrArticle.contentStart&&n.offset<unkTrArticle.contentEnd&&n.dataset.chart==='incoming_connections');
   assert.equal(unkIncPill.getAttribute('class'),'child-pill unknown');
 
-  // Daily-only Family 01 .incoming-context-card omits Last hour column.
+  // Daily-only Family 01 .incoming-summary-line switches to (24h).
   const fullDailyHtml=application('?view=overview',toV6Data(fullHeroDoc)).app.markup().match(/<article id="family-transport"[\s\S]*?<\/article>/)[0];
-  assert.match(fullDailyHtml,/class="incoming-context-card"[\s\S]*<th>24h<\/th>/);
-  assert.doesNotMatch(fullDailyHtml,/<th>Last hour<\/th>/);
+  assert.match(fullDailyHtml,/class="incoming-summary-line"[\s\S]*Incoming OR \(24h\): <b>800\/s<\/b>/);
 
   // Thresholds Option A + Option B rendering & quantileSorted math.
   assert.equal(ui.quantileSorted([10,20,30,40],0.90),37);
@@ -3767,7 +3828,7 @@ copyCtrl.app.start();
   assert.match(fullOvHtml,/Reference rate percentiles[\s\S]*90th \/ 99th pct in events\/s[\s\S]*Composite mitigated rate[\s\S]*90th:[\s\S]*events\/s[\s\S]*99th:[\s\S]*events\/s/);
   assert.match(fullOvHtml,/01 Connection floods · Connection-rate rule[\s\S]*90th:[\s\S]*events\/s/);
 
-  // Compiled Tor defaults render actual fallback values for unset thresholds and DoSBeginDir inherit sentinels.
+  // Compiled Tor defaults render human-readable values & group enable badges while preserving fallback values for unset thresholds and DoSBeginDir inherit sentinels.
   const defThDoc=structuredClone(fullHeroDoc);
   defThDoc.dos_thresholds={
    as_of:defThDoc.end,
@@ -3787,13 +3848,13 @@ copyCtrl.app.start();
   const defThHtml=application('?view=overview',defThDoc).app.markup();
   assert.match(defThHtml,/DoSConnectionConnectRate[\s\S]*20 connections\/s <span class="threshold-source">\(Tor default\)<\/span>/);
   assert.match(defThHtml,/DoSConnectionConnectBurst[\s\S]*40 connections <span class="threshold-source">\(Tor default\)<\/span>/);
-  assert.match(defThHtml,/DoSConnectionDefenseTimePeriod[\s\S]*86,400 seconds <span class="threshold-source" title="[^"]*base 86,400s \(24h\)[^"]*">\(24h · Tor default\)<\/span>/);
-  assert.match(defThHtml,/DoSCircuitCreationDefenseTimePeriod[\s\S]*3,600 seconds <span class="threshold-source" title="[^"]*base 3,600s \(1h\)[^"]*">\(1h · Tor default\)<\/span>/);
-  assert.match(defThHtml,/DoSBeginDirRateEnabled[\s\S]*auto <span class="threshold-source" title="[^"]*">\(observed · consensus \/ Tor default: 1, enabled\)<\/span>/);
+  assert.match(defThHtml,/DoSConnectionDefenseTimePeriod[\s\S]*24h \(86,400s\) <span class="threshold-source" title="[^"]*base 86,400s \(24h\)[^"]*">\(Tor default\)<\/span>/);
+  assert.match(defThHtml,/DoSCircuitCreationDefenseTimePeriod[\s\S]*1h \(3,600s\) <span class="threshold-source" title="[^"]*base 3,600s \(1h\)[^"]*">\(Tor default\)<\/span>/);
+  assert.match(defThHtml,/class="threshold-group-badge"[^>]*>Rate: On \(1 · Tor default\)<\/span>/);
   assert.match(defThHtml,/DoSBeginDirRate[\s\S]*0 <span class="threshold-source" title="[^"]*">\(observed · consensus \/ Tor default: 10 requests\/s\)<\/span>/);
   assert.doesNotMatch(defThHtml,/<span class="hero-threshold-key">DoSBeginDirRate<\/span><span class="hero-threshold-val">0 requests\/s/);
   assert.match(defThHtml,/DoSBeginDirBurst[\s\S]*0 <span class="threshold-source" title="[^"]*">\(observed · consensus \/ Tor default: 60 requests\)<\/span>/);
-  assert.match(defThHtml,/DoSBeginDirDefenseType[\s\S]*0 <span class="threshold-source" title="[^"]*">\(observed · consensus \/ Tor default: 3, close circuit\)<\/span>/);
+  assert.match(defThHtml,/DoSBeginDirDefenseType[\s\S]*0 <span class="threshold-source" title="[^"]*">\(observed · consensus \/ Tor default: Close circuit \(3\)\)<\/span>/);
   assert.match(defThHtml,/DoSFutureMystery[\s\S]*Tor default \(unset\)/);
 
   const splitThDoc=structuredClone(defThDoc);
@@ -3803,7 +3864,7 @@ copyCtrl.app.start();
   ];
   const splitThHtml=application('?view=overview',splitThDoc).app.markup();
   assert.match(splitThHtml,/DoSConnectionConnectRate[\s\S]*20 connections\/s <span class="threshold-source">\(Tor default: 224\)<\/span> · 30 connections\/s <span class="threshold-source">\(torrc: 16\)<\/span>/);
-  assert.match(splitThHtml,/DoSBeginDirRateEnabled[\s\S]*0 <span class="threshold-source">\(observed\)<\/span>/);
+  assert.match(splitThHtml,/class="threshold-group-badge badge-off"[^>]*>Rate: Off \(observed\)<\/span>/);
   assert.doesNotMatch(splitThHtml,/DoSBeginDirRateEnabled[\s\S]*consensus \/ Tor default/);
   assert.equal(ui.TOR_DOS_DEFAULTS.dosconnectiondefensetimeperiod.value,'86400');
 
@@ -3827,15 +3888,15 @@ copyCtrl.app.start();
   const skewPrep=ui.prepareHeroPlot(skewDoc,'7d',false);
   assert.equal(skewPrep.rateRank.p90Fleet,80,'91 samples at 80 and 10 at 1600 -> p90Fleet is 80');
   assert.ok(skewPrep.rateRank.rank>90,'curFleet 160 > p90Fleet 80 also ranks >90th percentile under consistent weighting');
-  assert.match(application('?view=overview&hero_range=7d&hero_hsdir=0',skewDoc).app.markup(),/class="percentile elevated"[^>]*>90th percentile/);
+  assert.match(application('?view=overview&range=7d&hero_hsdir=0',toV6Data(skewDoc)).app.markup(),/class="percentile elevated"[^>]*>90th percentile/);
   chart('directory_rejections',skewDoc).series.find(s=>s.key==='begindir_rejected').history.daily.at(-1)[1]=80;
   const tiedSkewPrep=ui.prepareHeroPlot(skewDoc,'7d',false);
   assert.equal(tiedSkewPrep.rateRank.p90Fleet,80);
   assert.ok(tiedSkewPrep.rateRank.rank<90,'tied curFleet==p90Fleet keeps neutral midrank below 90th');
-  assert.match(application('?view=overview&hero_range=7d&hero_hsdir=0',skewDoc).app.markup(),/class="percentile neutral"[^>]*>45th percentile/);
+  assert.match(application('?view=overview&range=7d&hero_hsdir=0',toV6Data(skewDoc)).app.markup(),/class="percentile neutral"[^>]*>45th percentile/);
 
-  assert.ok(latestCss.includes('.hero-kpi-grid.hero-kpi-6')&&latestCss.includes('.hero-thresholds-grid')&&latestCss.includes('.incoming-context-card'),
-   'stylesheet defines 6-tile KPI grid, thresholds grid, and incoming context card rules');
+  assert.ok(latestCss.includes('.hero-kpi-grid.hero-kpi-5')&&latestCss.includes('.hero-kpi-grid.hero-kpi-3')&&latestCss.includes('.hero-thresholds-grid')&&latestCss.includes('.incoming-summary-line'),
+   'stylesheet defines 5/3-tile KPI grids, thresholds grid, and incoming summary line rules');
 
   // 15. Hero status banner tiers, 24h subsided line, enriched alert bullets, collapsible thresholds below Hero charts, effective policy buckets, 24h vs 1h callouts, plain-English summaries, and CSS rules.
   const makeStatusDoc=(period='hour',{
@@ -3875,7 +3936,7 @@ copyCtrl.app.start();
    return doc;
   };
 
-  // 15a. Quiet status banner + placement between heroDesc and hero-kpi-grid + plain-English heroDesc & family summaries.
+  // 15a. Quiet status banner + placement between card-heading and hero-kpi-grid + plain-English family summaries (with technical details in Explorer).
   const quietDoc=makeStatusDoc('hour',{
    rateVals:{'transport_rejections:conn_rejected':12},
    ratePeaks:{'transport_rejections:conn_rejected':1200},
@@ -3885,26 +3946,25 @@ copyCtrl.app.start();
   const quietCtrl=application('?view=overview',quietDoc);
   quietCtrl.app.start();
   const quietHtml=quietCtrl.page.innerHTML;
-  assert.match(quietHtml,/Live overview of flood traffic stopped by 1AEO relays, active DoS alert families, and open circuit or directory connection load\./);
   assert.match(quietHtml,/class="hero-status-banner status-quiet"[\s\S]*class="hero-status-badge" title="[^"]*&lt;5% localized[^"]*">Quiet<\/span>/);
-  assert.match(quietHtml,/class="hero-status-text">Last hour: no DoS alert families triggered \(0 of 5 ≥90th pct\); composite mitigated rate is 12 events\/s \(1% of peak\)\.</);
-  assert.ok(quietHtml.indexOf('Live overview of flood traffic') < quietHtml.indexOf('class="hero-status-banner')
+  assert.match(quietHtml,/class="hero-status-text">Last hour: no DoS alert families triggered \(0 of 5 ≥90th pct\); composite mitigated rate is <span title="12 events\/s">12 events\/s<\/span> \(1% of peak\)\.</);
+  assert.ok(quietHtml.indexOf('Concurrent DoS activity') < quietHtml.indexOf('class="hero-status-banner')
    && quietHtml.indexOf('class="hero-status-banner') < quietHtml.indexOf('class="hero-kpi-grid'),
-   'hero status banner renders below heroDesc and above hero-kpi-grid');
+   'hero status banner renders below heading and above hero-kpi-grid');
   const dailyQuietHtml=application('?view=overview',makeStatusDoc('day')).app.markup();
-  assert.match(dailyQuietHtml,/Daily overview of flood traffic stopped by 1AEO relays, active DoS alert families, and open circuit or directory connection load\./);
+  assert.match(dailyQuietHtml,/class="hero-status-banner status-quiet"[\s\S]*Last 24h: no DoS alert families triggered/);
   for(const fam of quietDoc.families){
    const famCardHtml=quietHtml.match(new RegExp(`<article id="family-${fam.id}"[\\s\\S]*?</article>`))[0];
-   assert.ok(famCardHtml.includes(`<p class="definition">${ui.FAMILY_PLAIN_SUMMARIES[fam.id]}</p>`),`${fam.id} renders plain-English summary`);
-   assert.match(famCardHtml,/<p class="definition-detail">[^<]+<\/p>/,`${fam.id} renders technical definition-detail`);
+   if(fam.id==='exit')assert.match(famCardHtml,/family-inactive-row/);
+   else assert.ok(famCardHtml.includes(`<p class="definition">${ui.FAMILY_PLAIN_SUMMARIES[fam.id]}</p>`),`${fam.id} renders plain-English summary`);
   }
   const unmappedFamDoc=structuredClone(quietDoc);
-  unmappedFamDoc.families[5].id='custom_exit';
-  for(const cid of unmappedFamDoc.families[5].children)chart(cid,unmappedFamDoc).family_id='custom_exit';
-  const unmappedCardHtml=application('?view=overview',unmappedFamDoc).app.markup().match(/<article id="family-custom_exit"[\s\S]*?<\/article>/)[0];
+  unmappedFamDoc.families[4].id='custom_queues';
+  for(const cid of unmappedFamDoc.families[4].children)chart(cid,unmappedFamDoc).family_id='custom_queues';
+  const unmappedCardHtml=application('?view=overview',unmappedFamDoc).app.markup().match(/<article id="family-custom_queues"[\s\S]*?<\/article>/)[0];
   assert.doesNotMatch(unmappedCardHtml,/class="definition-detail"/,'unmapped family falls back to single definition paragraph');
 
-  // 15b. Localized activity (<5% of peak at 99th pct with neutral composite) + clickable jump link + Hero alert bullet rate & % of peak.
+  // 15b. Localized activity (<5% of peak at 99th pct with neutral composite) + clickable jump link + Hero alert bullet rate & % of peak inside status banner.
   const locDoc=makeStatusDoc('hour',{
    rateVals:{'transport_rejections:conn_rejected':62,'introduction_rejections:introduction_rejections':0},
    ratePeaks:{'transport_rejections:conn_rejected':10689},
@@ -3918,7 +3978,7 @@ copyCtrl.app.start();
   locCtrl.app.start();
   const locHtml=locCtrl.page.innerHTML;
   assert.match(locHtml,/class="hero-status-banner status-localized"[\s\S]*class="hero-status-badge"[^>]*>Localized activity<\/span>/);
-  assert.match(locHtml,/Small localized activity in <a class="hero-status-jump" href="#family-transport" data-family-jump="transport">Connection floods<\/a> \(62\/s · 0\.58% of peak · 99th pct\); composite mitigated rate is 62 events\/s \(0\.5% of peak\)\./);
+  assert.match(locHtml,/Small localized activity in <a class="hero-status-jump" href="#family-transport" data-family-jump="transport">Connection floods<\/a> \(62\/s · 0\.58% of peak · 99th pct\); composite mitigated rate is <span title="62 events\/s">62 events\/s<\/span> \(0\.5% of peak\)\./);
   assert.equal(decode(locCtrl.browser.document.querySelector('.hero-alert-detail').textContent),'Connection-rate rule · 62/s (0.58% of peak) · 99th pct');
   const locJump=locCtrl.browser.document.querySelector('.hero-status-jump');
   locCtrl.events.get('click')({target:locJump,button:0,preventDefault(){}});
@@ -4039,9 +4099,9 @@ copyCtrl.app.start();
     rateRankN:sparseN,
    });
    const noRefHtml=application('?view=overview',noRefDoc).app.markup();
-   assert.match(noRefHtml,/class="hero-status-banner status-unknown"[\s\S]*>Alert status unavailable<\/span>[\s\S]*alert status unavailable \(insufficient reference windows for ≥90th pct comparison\); composite mitigated rate is 12 events\/s \(100% of peak\)\./);
+   assert.match(noRefHtml,/class="hero-status-banner status-unknown"[\s\S]*>Alert status unavailable<\/span>[\s\S]*alert status unavailable \(insufficient reference windows for ≥90th pct comparison\); composite mitigated rate is <span title="12 events\/s">12 events\/s<\/span> \(100% of peak\)\./);
    assert.doesNotMatch(noRefHtml,/Quiet|0 of 5 ≥90th pct/);
-   assert.match(noRefHtml,/Latest 1h mitigated rate<\/div><div class="hero-kpi-value neutral">12 <small>events\/s<\/small>/);
+   assert.match(noRefHtml,/Mitigated rate \(1h\)<\/div><div class="hero-kpi-value neutral" title="12 events\/s">12 <small>events\/s<\/small>/);
   }
 
   // 15f. Queue-limit /h scaling in Hero alert bullet & status banner, plus graceful omission of (% of peak) when peak === 0.
@@ -4064,7 +4124,7 @@ copyCtrl.app.start();
   assert.match(zeroPeakHtml,/class="hero-alert-detail"[^>]*>Connection-rate rule · 0\/s · 95th pct</);
   assert.doesNotMatch(zeroPeakHtml,/class="hero-alert-detail"[^>]*>[^<]*of peak/);
 
-  // 15g. "24h alert (normal in last 1h)" vs per-series "24h alert (1h comparison unavailable)" on 24h view (and omitted on 7d).
+  // 15g. "24h alert (normal in last 1h)" vs per-series "24h alert (1h comparison unavailable)" on always-live hourly Overview (and omitted on daily-only).
   const subsidedBannerDoc=structuredClone(quietDoc);
   chart('directory_rejections',subsidedBannerDoc).series[0].current.day={value:20,relays:240,expected_relays:240,coverage:1,valid:true};
   chart('directory_rejections',subsidedBannerDoc).series[0].reference.day={n:120,current_percentile:96,flat_zero:false,mean_per_relay:0.05,p10_per_relay:0,p50_per_relay:0.02,p90_per_relay:0.05,start:subsidedBannerDoc.reference_window.start,end:subsidedBannerDoc.reference_window.end};
@@ -4073,7 +4133,8 @@ copyCtrl.app.start();
   const sub24Html=application('?view=overview',subsidedBannerDoc).app.markup();
   assert.match(sub24Html,/class="hero-status-subsided">24h alert \(normal in last 1h\): <a href="#family-directory" data-family-jump="directory">Directory floods<\/a>, <a href="#family-exit" data-family-jump="exit">Exit streams &amp; DNS<\/a><\/div>/);
   assert.doesNotMatch(sub24Html,/Earlier in last 24h/);
-  assert.doesNotMatch(application('?view=overview&hero_range=7d',subsidedBannerDoc).app.markup(),/hero-status-subsided/);
+  assert.match(application('?view=overview&range=7d',subsidedBannerDoc).app.markup(),/hero-status-subsided/,'always-live hourly hero keeps 24h subsided line on 7d');
+  assert.doesNotMatch(application('?view=overview&range=7d',toV6Data(subsidedBannerDoc)).app.markup(),/hero-status-subsided/);
 
   const unavail1hSubBannerDoc=structuredClone(subsidedBannerDoc);
   for(const s of chart('directory_rejections',unavail1hSubBannerDoc).series){
@@ -4088,11 +4149,11 @@ copyCtrl.app.start();
   }
   assert.match(application('?view=overview',shortRef1hSubBannerDoc).app.markup(),/class="hero-status-subsided">24h alert \(1h comparison unavailable\): <a href="#family-directory" data-family-jump="directory">Directory floods<\/a><\/div>/);
 
-  // 15h. Collapsible <details class="hero-thresholds" data-hero-thresholds> placed inside <figure> after .hero-panels, closed on first visit, preserves open state & summary focus across redraws/replaceRelease, and resets on view switch.
+  // 15h. Collapsible <details class="hero-thresholds" data-hero-thresholds> placed inside <figure> after .hero-panels and before .hero-footnote-link, closed on first visit, preserves open state & summary focus across redraws/replaceRelease, and resets on view switch.
   assert.ok(fullOvHtml.indexOf('class="hero-panels"') < fullOvHtml.indexOf('<details class="hero-thresholds"')
-   && fullOvHtml.indexOf('<details class="hero-thresholds"') < fullOvHtml.indexOf('<figcaption>'),
-   'collapsible thresholds section renders inside <figure> below .hero-panels and before <figcaption>');
-  assert.match(fullOvHtml,/class="hero-thresholds-summary" data-focus-key="hero-thresholds-summary"[\s\S]*class="hero-thresholds-summary-label">Thresholds &amp; alert cutoffs<\/span><span class="hero-thresholds-summary-line">Conn: 100\/IP \| Circuits: burst 90 \| BeginDir: 5\/s \| Alerts: ≥90th \([^)]+\)<\/span><span class="hero-thresholds-summary-toggle">Details · 4 settings<\/span>/);
+   && fullOvHtml.indexOf('<details class="hero-thresholds"') < fullOvHtml.indexOf('class="hero-footnote-link"'),
+   'collapsible thresholds section renders inside <figure> below .hero-panels and before .hero-footnote-link');
+  assert.match(fullOvHtml,/class="hero-thresholds-summary" data-focus-key="hero-thresholds-summary"[\s\S]*class="hero-thresholds-summary-label">Thresholds &amp; alert cutoffs<\/span><span class="hero-thresholds-summary-line">Conn: 100\/IP \| Circuits: burst 90 \| BeginDir: 5\/s \| Alerts \(core\): ≥90th \([^)]+\) · ≥99th \([^)]+\)<\/span><span class="hero-thresholds-summary-toggle">Details · 4 settings<\/span>/);
   assert.match(quietHtml,/class="hero-thresholds-summary-line">Conn: 100\/IP · 20\/s · burst 40\/100 \| Circuits: 3\/s · burst 90\/200 \| BeginDir: 10\/s · burst 60\/100 \| Alerts: ≥90th \([^)]+\) · ≥99th \([^)]+\)<\/span>/);
   assert.match(legacy4Html,/class="hero-thresholds-summary-toggle">Reference cutoffs<\/span>/);
 
@@ -4136,16 +4197,15 @@ copyCtrl.app.start();
    ],
   };
   const policyHtml=application('?view=overview',policyDoc).app.markup();
-  assert.match(policyHtml,/class="hero-thresholds-summary-line">Conn: 50\/IP · 20\/s · burst 40 \| Circuits: 2\/s · burst 60\/20 \| BeginDir: 10\/s · burst 60 \| Alerts: /);
+  assert.match(policyHtml,/class="hero-thresholds-summary-line">Conn: 50\/IP · 20\/s · burst 40 \| Circuits: 2\/s · burst 60\/20 \| BeginDir: 10\/s · burst 60 \| Alerts \(core\): /);
   assert.match(policyHtml,/class="hero-thresholds-summary-toggle">Details · 12 settings<\/span>/);
   assert.match(policyHtml,/DoSConnectionConnectRate[\s\S]*20 connections\/s <span class="threshold-source">\(Tor default\)<\/span>/);
-  assert.match(policyHtml,/DoSConnectionConnectDefenseTimePeriod[\s\S]*86,400 seconds <span class="threshold-source" title="[^"]*base 86,400s \(24h\)[^"]*">\(24h · Tor default\)<\/span>/);
-  assert.match(policyHtml,/DoSBeginDirRateEnabled[\s\S]*1 <span class="threshold-source">\(enabled · Tor default\)<\/span>/);
-  assert.match(policyHtml,/DoSBeginDirLimitEnabled[\s\S]*0 <span class="threshold-source">\(disabled · Tor default\)<\/span>/);
+  assert.match(policyHtml,/DoSConnectionConnectDefenseTimePeriod[\s\S]*24h \(86,400s\) <span class="threshold-source" title="[^"]*base 86,400s \(24h\)[^"]*">\(Tor default\)<\/span>/);
+  assert.match(policyHtml,/class="threshold-group-badges">[\s\S]*Rate: On \(1 · Tor default\)[\s\S]*Limit: Off \(0 · Tor default\)/);
   assert.match(policyHtml,/DoSBeginDirRate[\s\S]*10 requests\/s <span class="threshold-source">\(Tor default\)<\/span>/);
   assert.match(policyHtml,/DoSBeginDirBurst[\s\S]*60 requests <span class="threshold-source">\(Tor default\)<\/span>/);
-  assert.match(policyHtml,/DoSBeginDirDefenseType[\s\S]*3 <span class="threshold-source">\(close circuit · Tor default\)<\/span>/);
-  assert.match(policyHtml,/HSDirOneRequestPerCircuit[\s\S]*1 <span class="threshold-source">\(always on\)<\/span>/);
+  assert.match(policyHtml,/DoSBeginDirDefenseType[\s\S]*Close circuit <span class="threshold-source"[^>]*>\(3 · Tor default\)<\/span>/);
+  assert.match(policyHtml,/HSDirOneRequestPerCircuit[\s\S]*On <span class="threshold-source">\(always on\)<\/span>/);
 
   const splitHsdirPolicyDoc=structuredClone(policyDoc);
   splitHsdirPolicyDoc.dos_thresholds.settings=[
@@ -4153,8 +4213,8 @@ copyCtrl.app.start();
    {key:'dosconnectionconnectdefensealias',option:'DoSConnectionConnectDefenseTimePeriod',family_id:'transport',unit:'seconds',relays:240,suppressed_relays:0,values:[{value:'unset',source:'unset',relays:240}]},
   ];
   const splitHsdirHtml=application('?view=overview',splitHsdirPolicyDoc).app.markup();
-  assert.match(splitHsdirHtml,/HSDirOneRequestPerCircuit[\s\S]*1 <span class="threshold-source">\(always on: 200\)<\/span> · 0 <span class="threshold-source">\(torrc: 40\)<\/span>/);
-  assert.match(splitHsdirHtml,/DoSConnectionConnectDefenseTimePeriod[\s\S]*86,400 seconds[\s\S]*\(24h · Tor default\)/);
+  assert.match(splitHsdirHtml,/HSDirOneRequestPerCircuit[\s\S]*On <span class="threshold-source">\(always on: 200\)<\/span> · Off <span class="threshold-source">\(torrc: 40\)<\/span>/);
+  assert.match(splitHsdirHtml,/DoSConnectionConnectDefenseTimePeriod[\s\S]*24h \(86,400s\)[\s\S]*\(Tor default\)/);
 
   // 15i. 24h-only vs 1h unavailable familyAlertCallout titles & callout-subsided class.
   const childSubsidedDoc=structuredClone(flatHrCalloutDoc);
@@ -4213,20 +4273,21 @@ copyCtrl.app.start();
   assert.equal(ui.showCoreBaseline(a2aNoHs),false,'equal n=225 core vs full overlap hides companion row');
   assert.match(a2aHsHtml,/<span class="hero-kpi-pct-note">\(25d overlap\)<\/span>/);
   assert.match(a2aHsHtml,/limited by newer directory\/HSDir series — core defenses without newer directory series span 225 days \(90th: [^,]+, 99th: [^)]+\)/);
-  assert.match(a2aHsHtml,/Composite mitigated &amp; flood rate<\/span><span class="hero-threshold-val">[\s\S]*?\(25d · overlap\)<\/span><\/span><\/div><div class="hero-threshold-row"><span class="hero-threshold-key" title="Fleet-scaled reference across long-running core defense series[^"]*">Core defenses \(excl\. newer dir\)<\/span><span class="hero-threshold-val"><span class="cutoff-elevated">90th: [\s\S]*?<span class="threshold-n">\(225d\)<\/span>/);
-  assert.doesNotMatch(application('?view=overview&hero_range=7d&hero_hsdir=0',a2aDoc).app.markup(),/Core defenses \(excl\. newer dir\)|225d · overlap/);
+  assert.match(a2aHsHtml,/class="hero-thresholds-summary-line">[^<]*Alerts \(core\): ≥90th/);
+  assert.match(a2aHsHtml,/Core defenses \(excl\. newer dir\)<\/span><span class="hero-threshold-val"><span class="cutoff-elevated">90th: [\s\S]*?<span class="threshold-n">\(225d\)<\/span>[\s\S]*?Composite mitigated &amp; flood rate<\/span><span class="hero-threshold-val">[\s\S]*?\(25d · overlap\)<\/span>/);
+  assert.doesNotMatch(application('?view=overview&range=7d&hero_hsdir=0',a2aDailyDoc).app.markup(),/Core defenses \(excl\. newer dir\)|225d · overlap/);
   assert.equal(ui.showCoreBaseline({rateRank:{n:25},coreRateRank:{n:39}}),false,'39 < max(40, 50) does not trigger Core defenses row');
   assert.equal(ui.showCoreBaseline({rateRank:{n:25},coreRateRank:{n:100}}),true,'n < 100 && core >= 100 triggers Core defenses row');
   assert.equal(ui.showCoreBaseline({rateRank:{n:0},coreRateRank:{n:225}}),true,'empty overlap rateRank.n === 0 with core >= 40 triggers Core defenses row');
 
-  const zeroOverlapCoreDoc=structuredClone(a2aDoc);
+  const zeroOverlapCoreDoc=structuredClone(a2aDailyDoc);
   for(const c of zeroOverlapCoreDoc.charts)if(c.id==='directory_requests'||c.id==='directory_rejections'){
    for(const s of c.series){
     if(s.key==='hs_get')s.history.daily=[[a2aDayEnd,5500,100,1,true]];
     else s.history.daily=[[a2aDayEnd,0,100,1,true]];
    }
   }
-  const zeroOverlapHtml=application('?view=overview&hero_range=7d&hero_hsdir=1',zeroOverlapCoreDoc).app.markup();
+  const zeroOverlapHtml=application('?view=overview&range=7d&hero_hsdir=1',zeroOverlapCoreDoc).app.markup();
   assert.match(zeroOverlapHtml,/class="hero-threshold-row"><span class="hero-threshold-key"[^>]*>Core defenses \(excl\. newer dir\)<\/span><span class="hero-threshold-val"><span class="cutoff-elevated">90th: [\s\S]*?<span class="threshold-n">\(225d\)<\/span>/);
   assert.doesNotMatch(zeroOverlapHtml,/Composite mitigated &amp; flood rate/);
 
@@ -4255,7 +4316,7 @@ copyCtrl.app.start();
   const dirCutHsHtml=application('?view=overview&hero_hsdir=1',dirAlertCutDoc).app.markup();
   assert.match(dirCutHsHtml,/03 Directory floods · HSDir GET requests/);
 
-  // 2A & 2B: statPair % of peak (hourly + daily), incomingContextCard flat-zero & Unavailable handling.
+  // 2A & 2B: statPair % of peak (hourly + daily) in Explorer, and .incoming-summary-line handling for flat-zero & Unavailable on Overview.
   const expPeakHtml=application('?view=explorer&chart=transport_rejections&range=24h',fullHeroDoc).app.markup();
   assert.match(expPeakHtml,/Sampled 1h fleet peak: [^<]+ · \d+(?:\.\d+)?% of peak<\/div>/);
   assert.match(expPeakHtml,/Recorded 24h fleet peak: [^<]+ · \d+(?:\.\d+)?% of peak<\/div>/);
@@ -4268,26 +4329,25 @@ copyCtrl.app.start();
   openConnSer.reference.hour={n:120,current_percentile:null,flat_zero:true,mean_per_relay:0,p10_per_relay:0,p50_per_relay:0,p90_per_relay:0,start:flatIncDoc.reference_window.start,end:flatIncDoc.reference_window.end};
   chart('incoming_connections',flatIncDoc).series.find(s=>s.key==='accepted').current.hour={value:null,relays:0,expected_relays:240,coverage:0,valid:false};
   const flatIncCardHtml=application('?view=overview',flatIncDoc).app.markup().match(/<article id="family-transport"[\s\S]*?<\/article>/)[0];
-  assert.match(flatIncCardHtml,/Open incoming OR<\/th><td>0 connections<div class="incoming-cell-meta">flat zero<\/div><\/td>/);
-  assert.match(flatIncCardHtml,/Accepted<\/th><td>Unavailable<\/td>/);
+  assert.match(flatIncCardHtml,/<span>Open OR: <b>0<\/b><\/span>/);
+  assert.match(flatIncCardHtml,/<span>Acc: <b>—<\/b><\/span>/);
 
-  // 2C: CSS rules for wrapped threshold values and incoming cell meta/note.
+  // 2C: CSS rules for wrapped threshold values, slim header, overview compact cards, and incoming summary line.
   assert.match(latestCss,/\.hero-threshold-val\s*\{[^}]*margin-left:\s*auto;\s*text-align:\s*right;/);
   assert.match(cssMobTail,/\.hero-threshold-val\s*\{\s*margin-left:\s*0;\s*text-align:\s*left;/);
-  assert.ok(latestCss.includes('.incoming-cell-meta')&&latestCss.includes('.incoming-context-note'));
+  assert.ok(latestCss.includes('.app-header')&&latestCss.includes('.overview-range-bar')&&latestCss.includes('.overview-stats')&&latestCss.includes('.incoming-summary-line')&&latestCss.includes('.gauge-dotted-key')&&latestCss.includes('.threshold-group-badge')&&latestCss.includes('.family-inactive-row'));
 
-  // 2D: 3mo Hero window support across prepareHeroPlot, drawHero, interactive clicks, and captions.
+  // 2D: 3mo Hero window support across prepareHeroPlot, drawHero, and interactive unified range clicks.
   const h3mo=ui.prepareHeroPlot(leapHeroDoc,'3mo',true);
   assert.equal(h3mo.range,'3mo');
   assert.equal(h3mo.start,Date.parse('2023-12-31T00:00:00Z')/1000,'3mo hero steps back 3 calendar months');
   const plot3mo=element(800);
-  application('?view=overview&hero_range=3mo',winPeakDoc).app.drawHero(plot3mo,'3mo','linear',true);
+  application('?view=overview&range=3mo',winPeakDoc).app.drawHero(plot3mo,'3mo','linear',true);
   assert.match(plot3mo.innerHTML,/class="hero-rate-area"/);
-  click(winCtrl,'[data-hero-range]',{heroRange:'3mo'});
+  click(winCtrl,'[data-all-range]',{allRange:'3mo'});
+  assert.equal(winCtrl.app.getState().range,'3mo');
   assert.equal(winCtrl.app.getState().heroRange,'3mo');
   assert.ok(winCtrl.browser.document.querySelector('[data-hero-panel="3mo"]'));
-  assert.match(winCtrl.page.innerHTML,/Last 3 months, Last 6 months, Last 12 months, All time/);
-  assert.match(winCtrl.page.innerHTML,/switch among all seven views/);
 
   // 3A & 3B: Tor 0.4.9.17 prepended with all 4 Open issues preserved, plus Methods coverage.
   const fixesPageHtml=application('?view=fixes',data).app.markup();

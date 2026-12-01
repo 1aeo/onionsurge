@@ -1040,9 +1040,10 @@ test('classic browser scripts share a scope and bootstrap a verified daily dashb
  assert.match(html,/Observed through/);
  assert.match(html,/Updated hourly/);
  assert.match(html,/data-all-range="24h"/);
- assert.match(html,/data-hero-range="24h"/);
- assert.match(html,/Last complete hour/);
- assert.match(html,/24-hour average/);
+ assert.match(html,/data-hero-card-range="24h"/);
+ assert.match(html,/Last 1h/);
+ assert.match(html,/24h avg/);
+ assert.match(html,/Open incoming OR \(1h mean\)/);
  assert.equal(storage.calls.length,defaultObjectCount+2,'root, manifest and every release object were requested');
  assert.equal(environment.created.length,defaultObjectCount+1,'verified release objects and manifest received Blob downloads');
  assert.equal(vm.runInContext('typeof createReleaseLoader',context),'undefined','loader declarations stay private');
