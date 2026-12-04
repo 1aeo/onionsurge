@@ -916,7 +916,11 @@ const directoryV6 = application('?view=explorer&chart=directory_requests&range=a
 const sevenDays = chart('directory_requests').series.find(s => s.key === 'hs_get').historical_averages.seven_days;
 const sixMonths = chart('directory_requests').series.find(s => s.key === 'hs_get').historical_averages.six_months;
 assert.ok(directory.includes(`${sevenDays.days} / ${sevenDays.expected_days} days`));
+assert.equal(statSections(directory).length, 4, '7d + all_time remain distinct cards on directory_requests');
 assert.ok(directory6mo.includes(`${sixMonths.days} / ${sixMonths.expected_days} days`));
+assert.equal(statSections(directory6mo).length, 3, '6mo merges into All-time average when retained span is identical');
+assert.match(directory6mo, /class="stat-pair stat-pair-3"/);
+assert.match(directory6mo, /class="stat-dedup-note">Same retained history as 6 months \(24 \/ 184 days\)/);
 assert.equal((statSections(directoryV6).slice(0, 2).map(section=>section.html).join('').match(/class="rank-ruler/g) || []).length, 2,
   'directory_requests 1mo partial window is ready under zero minimum_coverage alongside 24h');
 const directoryGated = structuredClone(v6Data);
@@ -1736,7 +1740,15 @@ for(const cid of ['hsdir_fetches','directory_rejections','protocol_closes']){
  for(const r of v6Ranges){
   const html=application(`?view=explorer&chart=${cid}&range=${r}`,v6Data).app.markup();
   const histPanels=statSections(html).slice(1);
-  assert.equal(histPanels.length,3);
+  const dynamicId=v6Data.time_ranges.card_slots.fixed.includes(r)?v6Data.time_ranges.card_slots.fallback_dynamic:r;
+  const pFor=id=>v6Data.time_ranges.periods.find(p=>p.id===id);
+  const allP=pFor('all'),allSum=prim.historical_averages[allP.summary_key];
+  const expectedHist=[pFor(dynamicId),pFor(v6Data.time_ranges.card_slots.fixed[0]),pFor(v6Data.time_ranges.card_slots.fixed[1])].filter(p=>{
+   if(!p||p.id===allP.id)return true;
+   const sm=prim.historical_averages[p.summary_key];
+   return !(sm?.status==='ready'&&allSum?.status==='ready'&&sm.days===allSum.days&&sm.observed_start===allSum.observed_start&&sm.observed_end===allSum.observed_end&&sm.start<=allSum.observed_start&&sm.value===allSum.value&&sm.comparison?.n===allSum.comparison?.n&&sm.comparison?.current_percentile===allSum.comparison?.current_percentile);
+  }).length;
+  assert.equal(histPanels.length,expectedHist,`${cid}/${r} keeps non-redundant historical panels`);
   for(const panel of histPanels){
    assert.doesNotMatch(panel.html,/<div class="stat-number"[^>]*>— <small>/,`${cid}/${r} shows historical average`);
    assert.doesNotMatch(panel.html,/Insufficient historical coverage/,`${cid}/${r} shows no insufficient coverage fallback`);
@@ -1770,9 +1782,10 @@ btSeries.reference.day={n:2,p10_per_relay:1,p50_per_relay:2,p90_per_relay:3,mean
 assert.doesNotMatch(application('?view=explorer&chart=directory_rejections&range=1mo&band=1',bandThresholdData).app.markup(),/data-band-toggle[^>]*disabled/);
 
 // Narrowed partial window .average-dates hover title vs full-window no-title.
-const narrowedHtml=application('?view=explorer&chart=directory_rejections&range=6mo',v6Data).app.markup();
-const dirRej6mo=chart('directory_rejections',v6Data).series.find(s=>s.key===chart('directory_rejections',v6Data).primary_series).historical_averages.six_months;
-assert.ok(dirRej6mo.observed_start>dirRej6mo.start,'directory_rejections 6mo has narrower observed_start than calendar start');
+const narrowedData=structuredClone(v6Data),nChart=chart('transport_rejections',narrowedData);
+const nSeries=nChart.series.find(s=>s.key===nChart.primary_series);
+nSeries.historical_averages.six_months.observed_start=nSeries.historical_averages.six_months.start+86400;
+const narrowedHtml=application('?view=explorer&chart=transport_rejections&range=6mo',narrowedData).app.markup();
 const avgDateTag=narrowedHtml.match(/<div class="average-dates"[^>]*>[^<]+<\/div>/g)[1];
 assert.match(avgDateTag,/title="Measured observations: [^"]+ UTC\."/);
 const exactDatesData=structuredClone(v6Data),exChart=chart('transport_rejections',exactDatesData);
@@ -4442,6 +4455,124 @@ copyCtrl.app.start();
   assert.ok(skipHtml.indexOf('<header class="app-header') < skipHtml.indexOf('<main id="main"'),'#main skip target starts after .app-header');
   const latestHtml=fs.readFileSync(path.join(__dirname,'..','site','index.html'),'utf8');
   assert.match(latestHtml,/href="#main"[\s\S]*<div id="app"><main id="main" tabindex="-1">/);
+
+  // 18. Polish Evidence Explorer: Y-axis/tooltip unit harmonization, sidebar alert dots + legend, short-history card deduplication + chart framing, and CSP-safe <select>.
+  {
+   const dirPlotDefault=element(800);
+  application('?view=explorer&chart=directory_requests&range=3mo').app.draw(dirPlotDefault,chart('directory_requests'),'3mo');
+  assert.match(dirPlotDefault.innerHTML,/<text[^>]*class="axis-unit">requests\/s · streams\/s<\/text>/,'multi-unit directory_requests axis shows requests/s · streams/s');
+  assert.doesNotMatch(dirPlotDefault.innerHTML,/<text[^>]*class="axis-unit">events\/s<\/text>/);
+  const dirLive={textContent:''};
+  let dirCursor=null,dirTooltip=null;
+  const dirSvg={querySelector:s=>s==='.plot-cursor'?dirCursor:null,appendChild:n=>{dirCursor=n;}};
+  const dirWrap={innerHTML:'',getBoundingClientRect:()=>({width:800,height:400}),closest:s=>s==='[data-chart-plot]'?dirWrap:null,
+   querySelector:s=>s==='svg'?dirSvg:s==='.plot-cursor'?dirCursor:s==='.chart-tooltip'?dirTooltip:null,
+   appendChild:n=>{dirTooltip=n;},setAttribute(){},hasAttribute:()=>false};
+  const dirTipCtrl=application('?view=explorer&chart=directory_requests&range=3mo');
+  const origDirQS=dirTipCtrl.browser.document.querySelector;
+  dirTipCtrl.browser.document.querySelector=s=>s==='[data-live-status]'?dirLive:origDirQS(s);
+  dirTipCtrl.browser.document.createElement=tag=>({tag,className:'',innerHTML:'',style:{},remove(){if(this===dirTooltip)dirTooltip=null;}});
+  dirTipCtrl.browser.document.createElementNS=(ns,tag)=>({ns,tag,attrs:{},setAttribute(k,v){this.attrs[k]=v;},remove(){if(this===dirCursor)dirCursor=null;}});
+  dirTipCtrl.app.start();
+  dirTipCtrl.app.draw(dirWrap,chart('directory_requests'),'3mo');
+  dirTipCtrl.events.get('keydown')({key:'End',target:dirWrap,preventDefault(){}});
+  assert.match(dirTooltip.innerHTML,/HSDir GET requests[\s\S]*?requests\/s/);
+  assert.match(dirTooltip.innerHTML,/HSDir POST requests[\s\S]*?requests\/s/);
+  assert.match(dirTooltip.innerHTML,/Streams closed while waiting for HTTP[\s\S]*?streams\/s/);
+
+  const dirAuxCons=element(800);
+  application('?view=explorer&chart=directory_requests&series=consensus&range=3mo').app.draw(dirAuxCons,chart('directory_requests'),'3mo');
+  assert.match(dirAuxCons.innerHTML,/<text[^>]*class="axis-unit">requests\/s<\/text>/,'single auxiliary request series uses requests/s without requiring band=1');
+  const dirAuxUnparsed=element(800);
+  application('?view=explorer&chart=directory_requests&series=unparsed&range=3mo').app.draw(dirAuxUnparsed,chart('directory_requests'),'3mo');
+  assert.match(dirAuxUnparsed.innerHTML,/<text[^>]*class="axis-unit">classifications\/s<\/text>/);
+  const dirNoReqBand=element(800);
+  application('?view=explorer&chart=directory_requests&series=no_request&range=3mo&band=1').app.draw(dirNoReqBand,chart('directory_requests'),'3mo');
+  assert.match(dirNoReqBand.innerHTML,/<text[^>]*class="axis-unit">streams\/s<\/text>/);
+
+  // Explorer sidebar live alert dots (elevated, high, subsided, context-excluded) and legend.
+  const navDotDoc=structuredClone(fullHeroDoc);
+  for(const c of navDotDoc.charts)for(const s of c.series){
+   if(s.reference?.hour)Object.assign(s.reference.hour,{n:120,current_percentile:10,flat_zero:false});
+   if(s.reference?.day)Object.assign(s.reference.day,{n:120,current_percentile:10,flat_zero:false});
+  }
+  const cleanExpHtml=application('?view=explorer&chart=transport_rejections&range=24h',navDotDoc).app.markup();
+  assert.doesNotMatch(cleanExpHtml,/nav-alert-dot|family-tree-legend/,'neutral fleet renders no sidebar alert dots or legend');
+
+  const trConn=chart('transport_rejections',navDotDoc).series.find(s=>s.key==='conn_rejected');
+  trConn.current.hour.valid=true;trConn.current.hour.value=50;
+  Object.assign(trConn.reference.hour,{n:50,current_percentile:94,flat_zero:false});
+  const hsFetchRefused=chart('hsdir_fetches',navDotDoc).series.find(s=>s.key==='refused');
+  hsFetchRefused.current.hour.valid=true;hsFetchRefused.current.hour.value=80;
+  Object.assign(hsFetchRefused.reference.hour,{n:150,current_percentile:99.5,flat_zero:false});
+  const introSer=chart('introduction_rejections',navDotDoc).series[0];
+  introSer.current.day.valid=true;introSer.current.day.value=120;
+  Object.assign(introSer.reference.day,{n:80,current_percentile:92,flat_zero:false});
+  // Context & gauge charts already have >=99th in fullHeroDoc (99.5 / 99.2), make sure incoming_connections stays excluded too.
+  const dotCtrl=application('?view=explorer&chart=directory_requests&range=24h',navDotDoc);
+  dotCtrl.app.start();
+  const dotHtml=dotCtrl.page.innerHTML;
+  assert.match(dotHtml,/data-child="transport_rejections" data-series="conn_rejected"[\s\S]*?nav-alert-dot dot-elevated"/,'elevated 1h alert renders solid elevated dot');
+  assert.doesNotMatch(dotHtml,/data-child="transport_rejections"[^>]*dot-subsided/);
+  assert.match(dotHtml,/data-child="hsdir_fetches" data-series="refused"[\s\S]*?nav-alert-dot dot-high"/,'high 1h alert on non-primary refused series renders high dot');
+  assert.match(dotHtml,/data-child="introduction_rejections" data-series="introduction_rejections"[\s\S]*?nav-alert-dot dot-elevated dot-subsided"/,'subsided 24h-only alert renders hollow ring');
+  assert.match(dotHtml,/class="family-tree-legend"[\s\S]*?≥90th[\s\S]*?≥99th[\s\S]*?24h only/);
+  for(const nonAlertId of ['incoming_connections','open_connections','open_circuits','directory_waiting']){
+   const linkMatch=dotHtml.match(new RegExp(`<a[^>]*data-child="${nonAlertId}"[\\s\\S]*?<\\/a>`));
+   assert.ok(linkMatch,`sidebar contains ${nonAlertId}`);
+   assert.doesNotMatch(linkMatch[0],/nav-alert-dot/,`${nonAlertId} never renders alert dot`);
+  }
+  click(dotCtrl,'[data-child]',{child:'hsdir_fetches',series:'refused'});
+  assert.equal(dotCtrl.app.getState().chartId,'hsdir_fetches');
+  assert.equal(dotCtrl.app.getState().seriesKey,'refused','clicking alerting non-primary child link focuses alerting series');
+
+  // Short-history deduplication, chart framing, fit-history button, and guards.
+  const fullExpHtml=application('?view=explorer&chart=transport_rejections&range=3mo',v7Data).app.markup();
+  assert.equal(statSections(fullExpHtml).length,4,'full-history transport_rejections keeps 4 cards on 3mo');
+  assert.doesNotMatch(fullExpHtml,/stat-dedup-note|short-history-bar|stat-pair-3|stat-pair-2/);
+  const fullExpSvg=element(800);
+  application('?view=explorer&chart=transport_rejections&range=3mo',v7Data).app.draw(fullExpSvg,chart('transport_rejections',v7Data),'3mo');
+  assert.doesNotMatch(fullExpSvg.innerHTML,/first-measured-line|First measured/);
+
+  const shortExpCtrl=application('?view=explorer&chart=directory_requests&range=3mo',v7Data);
+  shortExpCtrl.app.start();
+  const shortExpHtml=shortExpCtrl.page.innerHTML;
+  assert.equal(statSections(shortExpHtml).length,3,'short-history hourly chart collapses duplicate 3mo card into All-time');
+  assert.match(shortExpHtml,/class="stat-pair stat-pair-3"/);
+  assert.match(shortExpHtml,/class="stat-dedup-note">Same retained history as 3 months \(24 \/ 92 days\)/);
+  assert.match(shortExpHtml,/class="short-history-bar"[\s\S]*?Measured history starts[\s\S]*?class="fit-history-btn" data-fit-history="all">Show available \(24d\) →/);
+  const shortExpSvg=element(800);
+  shortExpCtrl.app.draw(shortExpSvg,chart('directory_requests',v7Data),'3mo');
+  assert.match(shortExpSvg.innerHTML,/class="first-measured-line"/);
+  assert.match(shortExpSvg.innerHTML,/class="first-measured-label"[^>]*>First measured · /);
+  const compactShortSvg=element(600);compactShortSvg.dataset={compact:'1'};
+  shortExpCtrl.app.draw(compactShortSvg,chart('directory_requests',v7Data),'3mo');
+  assert.doesNotMatch(compactShortSvg.innerHTML,/first-measured-line/,'compact Overview card SVG omits First measured marker');
+
+  click(shortExpCtrl,'[data-fit-history]',{fitHistory:'all'});
+  assert.equal(shortExpCtrl.app.getState().range,'all','clicking Show available switches range to all');
+  assert.doesNotMatch(shortExpCtrl.page.innerHTML,/short-history-bar/);
+  assert.equal(statSections(shortExpCtrl.page.innerHTML).length,4,'7d + all remain 4 cards on directory_requests');
+
+  // Guard checks: insufficient_data or differing comparison rank prevents collapsing.
+  const noFoldInsuff=structuredClone(v7Data);
+  chart('directory_requests',noFoldInsuff).series.find(s=>s.key==='hs_get').historical_averages.three_months.status='insufficient_data';
+  assert.equal(statSections(application('?view=explorer&chart=directory_requests&range=3mo',noFoldInsuff).app.markup()).length,4);
+  const noFoldDiffComp=structuredClone(v7Data);
+  chart('directory_requests',noFoldDiffComp).series.find(s=>s.key==='hs_get').historical_averages.three_months.comparison.current_percentile=95;
+  assert.equal(statSections(application('?view=explorer&chart=directory_requests&range=3mo',noFoldDiffComp).app.markup()).length,4);
+
+  // Daily-only short-history collapses both dynamic (1mo) & fixed (6mo) when identical -> 2 cards (.stat-pair-2).
+  const v6ShortAllHtml=application('?view=explorer&chart=directory_requests&range=6mo',v6Data).app.markup();
+  assert.equal(statSections(v6ShortAllHtml).length,2);
+  assert.match(v6ShortAllHtml,/class="stat-pair stat-pair-2"/);
+  assert.match(v6ShortAllHtml,/Same retained history as 1 month \(24 \/ 31 days\) &amp; 6 months \(24 \/ 184 days\)/);
+
+  // Styled select wrapper and strict zero data: URI CSS CSP safety.
+  assert.match(shortExpHtml,/<span class="select-wrap"><select data-series-select/);
+   const styleCss=fs.readFileSync(path.join(__dirname,'..','site','style.css'),'utf8');
+   assert.doesNotMatch(styleCss,/url\s*\(\s*['"]?data:/i,'style.css must never embed data: URIs under strict CSP');
+  }
  }finally{
   globalThis.setTimeout=origSetTimeout;
  }
