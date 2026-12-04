@@ -969,6 +969,13 @@ function headlineUnit(c,s){
  }
  return c.headline_unit||c.display_unit;
 }
+function plotUnit(c,seriesList){
+ if(!Array.isArray(seriesList)||!seriesList.length)return c.headline_unit||c.display_unit;
+ const units=[...new Set(seriesList.map(s=>headlineUnit(c,s)).filter(Boolean))];
+ if(units.length===1)return units[0];
+ if(units.length===2)return units.join(' · ');
+ return c.display_unit;
+}
 const metricSubtitle=(c,r)=>metricSelectorTokens(c,plotted(c,r)).map(tokens=>`<code class="metric-selector">${tokens.map(token=>
  (token.highlight?`<span class="metric-selector-value">${escapeHtml(token.text)}</span>`:escapeHtml(token.text))+(token.breakAfter?'<wbr>':'')).join('')}</code>`).join('');
 function url(v,r=null,f=familyId,c=chartId,sKey){
@@ -1145,18 +1152,46 @@ function historicalComparison(c,s,period){
  const shortNote=Number.isInteger(comparison.n)&&comparison.n>0&&comparison.n<20?' Short comparison window (<20 days): neutral accent rather than alert threshold.':'';
  return `<div class="historical-comparison" title="${escapeHtml(scope+' Current 24-hour and historical values are divided by their reporting-relay counts.'+shortNote)}">${percentileDisplay(state,'Current 24h')}</div>`;
 }
-function historicalStat(c,s,period){
+function sameHistoricalWindow(c,s,period,summary,allTimePeriod,allTimeSummary){
+ if(!period||!allTimePeriod||period.id===allTimePeriod.id)return false;
+ if(summary?.status!=='ready'||allTimeSummary?.status!=='ready')return false;
+ if(!Number.isInteger(summary.days)||!(summary.days>0)||summary.days!==allTimeSummary.days)return false;
+ if(!validTime(summary.observed_start)||!validTime(summary.observed_end)||!validTime(allTimeSummary.observed_start)||!validTime(allTimeSummary.observed_end))return false;
+ if(summary.observed_start!==allTimeSummary.observed_start||summary.observed_end!==allTimeSummary.observed_end)return false;
+ if(validTime(summary.start)&&summary.start>allTimeSummary.observed_start)return false;
+ if((summary.value??null)!==(allTimeSummary.value??null))return false;
+ const compA=summary.comparison,compB=allTimeSummary.comparison;
+ if(Boolean(compA)!==Boolean(compB))return false;
+ if(compA&&compB){
+  if(compA.n!==compB.n||compA.current_percentile!==compB.current_percentile||Boolean(compA.flat_zero)!==Boolean(compB.flat_zero))return false;
+  if(s.current?.day?.valid===true&&currentValue(s,c)!==null){
+   let stA=percentile(compA,period.minimum_comparison_windows),stB=percentile(compB,allTimePeriod.minimum_comparison_windows);
+   if(stA.className==='elevated'&&Number.isInteger(compA.n)&&compA.n<20)stA={...stA,className:'short'};
+   if(stB.className==='elevated'&&Number.isInteger(compB.n)&&compB.n<20)stB={...stB,className:'short'};
+   if(stA.className!==stB.className||stA.text!==stB.text)return false;
+  }
+ }
+ return true;
+}
+function historicalStat(c,s,period,mergedPeriods=[]){
  const key=period.summary_key,summary=s.historical_averages?.[key],ready=summary?.status==='ready';
  const days=summary?`${count(summary.days)} / ${count(summary.expected_days)} days${ready?' measured':' available'}`:'No daily observations';
  const reason=period.window.unit==='all_time'||!(period.minimum_coverage>0)?'No qualifying daily observations are available':`At least ${coverageFormat.format(cleanZero(period.minimum_coverage))} daily coverage is required for ${period.average_label.toLowerCase()}`;
  const narrowed=validTime(summary?.observed_start)&&validTime(summary?.observed_end)&&validTime(summary?.start)&&validTime(summary?.end)&&(summary.observed_start>summary.start||summary.observed_end<summary.end);
  const datesTitle=narrowed?` title="${escapeHtml(`Measured observations: ${date(summary.observed_start)}–${date(summary.observed_end)} UTC.`)}"`:'';
+ const dedupNote=mergedPeriods.length
+  ?`<div class="stat-dedup-note">Same retained history as ${escapeHtml(mergedPeriods.map(mp=>{
+    const ms=s.historical_averages?.[mp.summary_key];
+    const span=ms&&Number.isInteger(ms.days)&&Number.isInteger(ms.expected_days)?` (${count(ms.days)} / ${count(ms.expected_days)} days)`:'';
+    return `${mp.label}${span}`;
+   }).join(' & '))}</div>`
+  :'';
  const compN=summary?.comparison?.n;
  const compVs=period.window.unit==='all_time'?'all-time':period.window.comparison_lag_days>0?`prior ${period.label}`:period.label;
  const sameDayCount=period.window.unit==='days'&&compN===period.window.count;
  const compDetail=sameDayCount?(compN<20?' (short window)':''):` (${count(compN)}d${compN<20?' · short window':''})`;
  const basisSuffix=Number.isInteger(compN)&&compN>0?` vs ${compVs}${compDetail}`:'';
- return `<div class="stat long-term-stat"><div class="stat-label">${escapeHtml(period.average_label)}</div><div class="stat-number" ${ready?'':`title="${escapeHtml(reason)}"`}>${escapeHtml(historicalAverageText(s,key,c))} <small>${escapeHtml(headlineUnit(c,s))} · fleet mean</small></div><div class="average-coverage">${escapeHtml(days)}</div>${validTime(summary?.start)&&validTime(summary?.end)?`<div class="average-dates"${datesTitle}>${date(summary.start)}–${date(summary.end)}</div>`:''}${historicalComparison(c,s,period)}<small class="stat-basis">Daily fleet mean · Current 24h ranked per relay${escapeHtml(basisSuffix)}</small>${relayCountLine(s,key)}</div>`;
+ return `<div class="stat long-term-stat"><div class="stat-label">${escapeHtml(period.average_label)}</div><div class="stat-number" ${ready?'':`title="${escapeHtml(reason)}"`}>${escapeHtml(historicalAverageText(s,key,c))} <small>${escapeHtml(headlineUnit(c,s))} · fleet mean</small></div><div class="average-coverage">${escapeHtml(days)}</div>${validTime(summary?.start)&&validTime(summary?.end)?`<div class="average-dates"${datesTitle}>${date(summary.start)}–${date(summary.end)}</div>`:''}${dedupNote}${historicalComparison(c,s,period)}<small class="stat-basis">Daily fleet mean · Current 24h ranked per relay${escapeHtml(basisSuffix)}</small>${relayCountLine(s,key)}</div>`;
 }
 function statPair(c,s){
  const currentCard=(period,label)=>{
@@ -1179,11 +1214,20 @@ function statPair(c,s){
   return `<div class="stat ${state.className}"><div class="stat-label">${label}</div><div class="stat-number">${escapeHtml(scaledText(c,curVal))} <small>${escapeHtml(headlineUnit(c,s))} · fleet mean</small></div>${winText?`<div class="stat-window">${escapeHtml(winText)}</div>`:''}<div class="stat-reference" title="${refTitle}">${escapeHtml(refAvgLabel)}: <b>${escapeHtml(referenceText)}</b></div>${peakScaledText!==null?`<div class="stat-peak" title="${escapeHtml(peakTitle)}">${peakLabel}: ${escapeHtml(peakScaledText)}${peakPct?` · ${escapeHtml(peakPct)} of peak`:''}</div>`:''}${percentileDisplay(state)}${currentReady&&peak?.current_is_record?`<small class="record-note">${recordNote}</small>`:''}<small class="stat-basis">${escapeHtml(basisText)}</small>${relayCountLine(s,period)}</div>`;
  };
  const hasHour=s.current?.hour!==undefined,dynamicId=timeRanges.card_slots.fixed.includes(range)?timeRanges.card_slots.fallback_dynamic:range;
- if(hasHour){
-  const fixedHistId=timeRanges.card_slots.fixed.find(id=>periodFor(id).window.unit!=='hours')||timeRanges.card_slots.fixed[1];
-  return `<div class="stat-pair">${currentCard('hour','Last complete hour')}${currentCard('day','24-hour average')}${historicalStat(c,s,periodFor(dynamicId))}${historicalStat(c,s,periodFor(fixedHistId))}</div>`;
+ const currentCards=hasHour?[currentCard('hour','Last complete hour'),currentCard('day','24-hour average')]:[currentCard('day','24-hour average')];
+ const fixedHistId=hasHour?(timeRanges.card_slots.fixed.find(id=>periodFor(id).window.unit!=='hours')||timeRanges.card_slots.fixed[1]):null;
+ const rawHistPeriods=hasHour?[periodFor(dynamicId),periodFor(fixedHistId)]:[periodFor(dynamicId),periodFor(timeRanges.card_slots.fixed[0]),periodFor(timeRanges.card_slots.fixed[1])];
+ const allTimePeriod=rawHistPeriods.find(p=>p?.window?.unit==='all_time')||null;
+ const allTimeSummary=allTimePeriod?s.historical_averages?.[allTimePeriod.summary_key]:null;
+ const mergedIntoAll=[],histPeriods=[];
+ for(const p of rawHistPeriods){
+  if(p&&allTimePeriod&&sameHistoricalWindow(c,s,p,s.historical_averages?.[p.summary_key],allTimePeriod,allTimeSummary))mergedIntoAll.push(p);
+  else if(p)histPeriods.push(p);
  }
- return `<div class="stat-pair">${currentCard('day','24-hour average')}${historicalStat(c,s,periodFor(dynamicId))}${historicalStat(c,s,periodFor(timeRanges.card_slots.fixed[0]))}${historicalStat(c,s,periodFor(timeRanges.card_slots.fixed[1]))}</div>`;
+ const histCards=histPeriods.map(p=>historicalStat(c,s,p,allTimePeriod&&p.id===allTimePeriod.id?mergedIntoAll:[]));
+ const allCards=[...currentCards,...histCards];
+ const gridCls=allCards.length===3?' stat-pair-3':allCards.length<=2?' stat-pair-2':'';
+ return `<div class="stat-pair${gridCls}">${allCards.join('')}</div>`;
 }
 function reference(s){
  const hour=s.reference?.hour,day=s.reference?.day;
@@ -1204,6 +1248,23 @@ function cachedPlot(c,list,r){
  const result=preparePlot(c,list,periodMap.get(r)||r,timeRanges);
  cache.set(key,result);
  return result;
+}
+function shortHistoryInfo(c,r,seriesList){
+ if(isHourRange(r))return null;
+ const activePeriod=periodFor(r),allTimePeriod=timeRanges.periods.find(p=>p.window.unit==='all_time');
+ if(!activePeriod||!allTimePeriod||activePeriod.window.unit==='all_time')return null;
+ const p=cachedPlot(c,seriesList,r),allPlot=cachedPlot(c,seriesList,allTimePeriod.id);
+ if(!p||!allPlot||!(allPlot.start>p.start)||!(p.end>p.start))return null;
+ const leadFrac=(allPlot.start-p.start)/(p.end-p.start);
+ if(leadFrac<0.15)return null;
+ const totalSteps=p.list[0]?.values?.length||0;
+ let measuredDays=0;
+ for(let i=0;i<totalSteps;i++)if(p.list.some(s=>s.values[i]?.[1]!=null))measuredDays++;
+ const allTotal=allPlot.list[0]?.values?.length||0;
+ let allMeasured=0;
+ for(let i=0;i<allTotal;i++)if(allPlot.list.some(s=>s.values[i]?.[1]!=null))allMeasured++;
+ const allTimeDays=allMeasured>0?allMeasured:measuredDays;
+ return {firstStart:allPlot.start,leadFrac,measuredDays,totalSteps,allTimeDays,allTimeId:allTimePeriod.id};
 }
 const hasBandQuantiles=r=>!!r&&isFiniteNumber(r.p10_per_relay)&&r.p10_per_relay>=0&&isFiniteNumber(r.p50_per_relay)&&r.p50_per_relay>=r.p10_per_relay&&isFiniteNumber(r.p90_per_relay)&&r.p90_per_relay>=r.p50_per_relay;
 const isHourRange=r=>periodMap.get(r)?.window.unit==='hours'||r==='24h';
@@ -1240,7 +1301,7 @@ function reading(c,s){
  const isMultiCard=view!=='explorer'&&(family(c.family_id)?.children?.length||0)>1;
  const labelText=isMultiCard?(c.title===s.name?`Primary chart: ${c.title}`:`Primary chart: ${c.title} — ${s.name}`):s.name;
  const header=selectSeries
-  ?`<div class="series-toolbar"><label>Series <select data-series-select aria-label="Series for headline and percentile band">${seriesList.map(item=>`<option value="${escapeHtml(item.key)}" ${item.key===s.key?'selected':''}>${escapeHtml(item.name)}</option>`).join('')}</select></label></div>`
+  ?`<div class="series-toolbar"><label><span class="series-toolbar-label">Series</span><span class="select-wrap"><select data-series-select aria-label="Series for headline and percentile band">${seriesList.map(item=>`<option value="${escapeHtml(item.key)}" ${item.key===s.key?'selected':''}>${escapeHtml(item.name)}</option>`).join('')}</select></span></label></div>`
   :`<div class="primary-label">${escapeHtml(labelText)}</div>`;
  return `${header}${statPair(c,s)}${reference(s)}`;
 }
@@ -1850,6 +1911,36 @@ function familyAlertCallout(f,c,s,r){
  }).join('');
  return `<div class="card-alert-callout ${hasHigh?'callout-high':'callout-elevated'}${subsided?' callout-subsided':''}" role="region" aria-label="${escapeHtml(title)}"><div class="card-alert-title">${escapeHtml(title)}</div><ul class="card-alert-list">${items}</ul></div>`;
 }
+function chartLiveAlert(ch){
+ if(!ch||isGaugeKind(ch)||HERO_CONTEXT_CHARTS.has(ch.id))return null;
+ const sevOrder={neutral:0,elevated:1,high:2};
+ const evalPeriod=period=>{
+  let bestSev=0,bestRank=-Infinity,bestState='neutral',bestSeries=null;
+  for(const s of ch.series){
+   if(!isAlertEligibleSeries(ch,s))continue;
+   if(s.current?.[period]?.valid!==true||currentValue(s,ch,period)===null)continue;
+   const ref=s.reference?.[period];
+   if(!ref||!Number.isInteger(ref.n)||ref.n<=0)continue;
+   const flatZero=!!ref.flat_zero,rank=flatZero?0:ref.current_percentile;
+   if(!flatZero&&!isFiniteNumber(rank))continue;
+   const state=alertStateFor(rank,ref.n,flatZero),sev=sevOrder[state];
+   if(sev>bestSev||(sev===bestSev&&sev>0&&rank>bestRank)){bestSev=sev;bestRank=rank;bestState=state;bestSeries=s;}
+  }
+  return bestSev>0?{state:bestState,rank:bestRank,series:bestSeries,period,subsided:false}:null;
+ };
+ if(isHourlyRelease()){
+  const hr=evalPeriod('hour');
+  if(hr)return hr;
+  const day=evalPeriod('day');
+  if(!day)return null;
+  const hrCur=day.series.current?.hour,hrRef=day.series.reference?.hour;
+  const hrVal=hrCur?.valid===true?currentValue(day.series,ch,'hour'):null;
+  const hrRank=hrRef?.flat_zero?0:hrRef?.current_percentile;
+  const hrUsable=hrVal!==null&&hrRef&&Number.isInteger(hrRef.n)&&hrRef.n>=20&&(hrRef.flat_zero===true||isFiniteNumber(hrRank));
+  return {...day,subsided:Boolean(hrUsable),hourUnavailable:!hrUsable};
+ }
+ return evalPeriod('day');
+}
 function childPills(f,r){
  if(f.children.length<=1)return '';
  const hourRef=isHourRange(r)&&isHourlyRelease(),refPeriod=hourRef?'hour':'day';
@@ -2010,7 +2101,37 @@ function explorer(){
  const queryCaption=hourView
   ?`${isGaugeKind(c)?'Per-source sample means are calculated before aggregation.':'Per-source counter rates are calculated before aggregation.'} A source series needs at least 24 samples per 1-hour UTC interval.`
   :`${isGaugeKind(c)?'Per-source sample means are calculated before aggregation.':'Per-source counter rates are calculated before aggregation.'} A source series needs at least 360 samples per 24-hour UTC interval.`;
- return `<div class="explorer-heading"><div><h2 data-view-heading tabindex="-1">Evidence explorer</h2><p><a href="${url('overview')}" data-view="overview">Six chart families</a> / ${escapeHtml(f.title)} / ${escapeHtml(c.title)}</p></div>${chartControls()}</div><div class="explorer-layout"><aside class="family-tree" aria-label="Chart families">${D.families.map(group=>`<section><h3><button data-family="${escapeHtml(group.id)}" class="${group.id===f.id?'active':''}">${escapeHtml(group.icon)} ${escapeHtml(group.title)}</button></h3>${group.children.map(id=>`<a href="${url('explorer',range,group.id,id)}" data-child="${escapeHtml(id)}" class="${id===c.id?'selected':''}">${escapeHtml(chart(id).title)}</a>`).join('')}</section>`).join('')}</aside><article class="explorer-detail"><div class="family-label">${escapeHtml(f.icon)} / ${escapeHtml(f.title)}</div><h2>${escapeHtml(c.title)}</h2><div class="metric-subtitle">${metricSubtitle(c,range)}</div><p class="definition">${escapeHtml(c.definition)}</p>${reading(c,s)}${bandControl(c)}${figure(c,range)}<div class="download-row">${downloadLink(resolvedCsvPath,csvLabel,'explorer-csv')}${downloadLink('data.json','JSON · values & methods','explorer-json')}<a href="${url('explorer',range,f.id,c.id)}" data-focus-key="explorer-permalink">Permalink</a></div><section class="query-section"><div class="query-header"><h3>${hourView?'PromQL · hourly plot':'PromQL · daily plot'}</h3><button data-copy="${escapeHtml(c.id)}" data-query-kind="plot">Copy</button></div><pre>${escapeHtml(plotQuery(c,range))}</pre><div class="query-header"><h3>Coverage query</h3><button data-copy="${escapeHtml(c.id)}" data-query-kind="coverage">Copy</button></div><pre>${escapeHtml(coverageQuery(c,range))}</pre>${head24?`<div class="query-header"><h3>24-hour headline query</h3><button data-copy="${escapeHtml(c.id)}" data-query-kind="headline">Copy</button></div><pre>${escapeHtml(head24)}</pre>`:''}<p>${queryCaption}</p></section><h3>Values by series</h3><div class="table-scroll"><table data-values-table><thead><tr><th>Series</th><th>Unit</th>${hasHour?'<th>Last complete hour</th>':''}<th>24-hour average</th>${dailyPeriods.map(p=>`<th>${escapeHtml(p.average_label)}</th>`).join('')}</tr></thead><tbody>${c.series.map(v=>`<tr><td>${escapeHtml(v.name)}</td><td>${escapeHtml(headlineUnit(c,v))}</td>${hasHour?`<td>${escapeHtml(currentText(v,c,'hour'))}</td>`:''}<td>${escapeHtml(currentText(v,c,'day'))}</td>${dailyPeriods.map(p=>{const sm=v.historical_averages?.[p.summary_key],txt=historicalAverageText(v,p.summary_key,c),partialDays=sm?.status==='ready'&&Number.isInteger(sm.days)&&Number.isInteger(sm.expected_days)&&sm.expected_days>0&&sm.days<sm.expected_days?` <span class="table-days" title="${escapeHtml(`${count(sm.days)} of ${count(sm.expected_days)} days measured`)}">(${count(sm.days)}d)</span>`:'';return `<td>${escapeHtml(txt)}${partialDays}</td>`;}).join('')}</tr>`).join('')}</tbody></table></div></article></div>`;
+ let anyNavAlert=false,anyNavSubsided=false;
+ const familyNav=D.families.map(group=>{
+  const links=group.children.map(id=>{
+   const ch=chart(id),alert=chartLiveAlert(ch);
+   if(alert){anyNavAlert=true;if(alert.subsided)anyNavSubsided=true;}
+   const href=url('explorer',range,group.id,id,alert?alert.series.key:null);
+   const seriesAttr=alert?` data-series="${escapeHtml(alert.series.key)}"`:'';
+   let alertHtml='',alertTitle='';
+   if(alert){
+    const winDesc=alert.subsided
+     ?'Recent 24h alert (calm in last 1h)'
+     :alert.hourUnavailable
+      ?'Recent 24h alert (1h comparison unavailable)'
+      :(alert.period==='hour'?'Live 1h alert':'Live 24h alert');
+    const tierDesc=alert.state==='high'?'≥99th pct':'≥90th pct';
+    const detail=`${winDesc}: ${alert.series.name} (${formatPercentileOrdinal(alert.rank)} pct, ${tierDesc})`;
+    alertTitle=` title="${escapeHtml(detail)}"`;
+    alertHtml=`<span class="nav-alert-dot dot-${alert.state}${alert.subsided?' dot-subsided':''}" aria-hidden="true"></span><span class="sr-only"> — ${escapeHtml(detail)}</span>`;
+   }
+   return `<a href="${href}" data-child="${escapeHtml(id)}"${seriesAttr} class="${id===c.id?'selected':''}"${alertTitle}><span class="nav-chart-title">${escapeHtml(ch.title)}</span>${alertHtml}</a>`;
+  }).join('');
+  return `<section><h3><button data-family="${escapeHtml(group.id)}" class="${group.id===f.id?'active':''}">${escapeHtml(group.icon)} ${escapeHtml(group.title)}</button></h3>${links}</section>`;
+ }).join('');
+ const navLegend=anyNavAlert
+  ?`<div class="family-tree-legend" aria-hidden="true"><span><i class="nav-alert-dot dot-elevated"></i>≥90th</span><span><i class="nav-alert-dot dot-high"></i>≥99th</span>${anyNavSubsided?'<span><i class="nav-alert-dot dot-elevated dot-subsided"></i>24h only</span>':''}</div>`
+  :'';
+ const shortHist=shortHistoryInfo(c,range,plotted(c,range));
+ const shortHistBar=shortHist
+  ?`<div class="short-history-bar"><span>Measured history starts ${date(shortHist.firstStart)} (${count(shortHist.measuredDays)} of ${count(shortHist.totalSteps)} days in this window).</span><button type="button" class="fit-history-btn" data-fit-history="${escapeHtml(shortHist.allTimeId)}">Show available (${count(shortHist.allTimeDays)}d) →</button></div>`
+  :'';
+ return `<div class="explorer-heading"><div><h2 data-view-heading tabindex="-1">Evidence explorer</h2><p><a href="${url('overview')}" data-view="overview">Six chart families</a> / ${escapeHtml(f.title)} / ${escapeHtml(c.title)}</p></div>${chartControls()}</div><div class="explorer-layout"><aside class="family-tree" aria-label="Chart families">${familyNav}${navLegend}</aside><article class="explorer-detail"><div class="family-label">${escapeHtml(f.icon)} / ${escapeHtml(f.title)}</div><h2>${escapeHtml(c.title)}</h2><div class="metric-subtitle">${metricSubtitle(c,range)}</div><p class="definition">${escapeHtml(c.definition)}</p>${reading(c,s)}${bandControl(c)}${shortHistBar}${figure(c,range)}<div class="download-row">${downloadLink(resolvedCsvPath,csvLabel,'explorer-csv')}${downloadLink('data.json','JSON · values & methods','explorer-json')}<a href="${url('explorer',range,f.id,c.id)}" data-focus-key="explorer-permalink">Permalink</a></div><section class="query-section"><div class="query-header"><h3>${hourView?'PromQL · hourly plot':'PromQL · daily plot'}</h3><button data-copy="${escapeHtml(c.id)}" data-query-kind="plot">Copy</button></div><pre>${escapeHtml(plotQuery(c,range))}</pre><div class="query-header"><h3>Coverage query</h3><button data-copy="${escapeHtml(c.id)}" data-query-kind="coverage">Copy</button></div><pre>${escapeHtml(coverageQuery(c,range))}</pre>${head24?`<div class="query-header"><h3>24-hour headline query</h3><button data-copy="${escapeHtml(c.id)}" data-query-kind="headline">Copy</button></div><pre>${escapeHtml(head24)}</pre>`:''}<p>${queryCaption}</p></section><h3>Values by series</h3><div class="table-scroll"><table data-values-table><thead><tr><th>Series</th><th>Unit</th>${hasHour?'<th>Last complete hour</th>':''}<th>24-hour average</th>${dailyPeriods.map(p=>`<th>${escapeHtml(p.average_label)}</th>`).join('')}</tr></thead><tbody>${c.series.map(v=>`<tr><td>${escapeHtml(v.name)}</td><td>${escapeHtml(headlineUnit(c,v))}</td>${hasHour?`<td>${escapeHtml(currentText(v,c,'hour'))}</td>`:''}<td>${escapeHtml(currentText(v,c,'day'))}</td>${dailyPeriods.map(p=>{const sm=v.historical_averages?.[p.summary_key],txt=historicalAverageText(v,p.summary_key,c),partialDays=sm?.status==='ready'&&Number.isInteger(sm.days)&&Number.isInteger(sm.expected_days)&&sm.expected_days>0&&sm.days<sm.expected_days?` <span class="table-days" title="${escapeHtml(`${count(sm.days)} of ${count(sm.expected_days)} days measured`)}">(${count(sm.days)}d)</span>`:'';return `<td>${escapeHtml(txt)}${partialDays}</td>`;}).join('')}</tr>`).join('')}</tbody></table></div></article></div>`;
 }
 function fixes(){
  const builds=summarizeFleetBuilds();
@@ -2060,9 +2181,10 @@ function methods(){
   :'that panel’s period through the previous UTC midnight';
  const customThresholds=dailyPeriods.filter(p=>p.minimum_comparison_windows!==30)
   .map(p=>`${count(p.minimum_comparison_windows)} for ${escapeHtml(p.label)}`);
- const summarySentence=hasHour
+ const explorerNote='In <b>Evidence explorer</b>, sidebar dots mark live ≥90th/≥99th alerts (hollow rings mark recent 24h alerts that calmed in the last hour), and historical cards covering the exact same retained span as All-time fold into the <b>All-time average</b> card.';
+ const summarySentence=(hasHour
   ?`The Overview pairs a single global <b>Time range</b> control (${rangeList}) with the <b>Concurrent DoS activity</b> hero and all six chart families — desktop displays the selected window alongside <b>All time</b> (or <b>All time</b> full-width when selected), while smaller screens show the selected view. Hero status, KPI tiles, and thresholds always reflect the latest live 1h telemetry, and each family card shows a compact 2-stat summary (<b>Last 1h</b> and <b>24h avg</b>) with child-chart status pills. Full 2×2 historical summaries (pairing <b>Last complete hour</b> and <b>24-hour average</b> with the active range’s average, defaulting to <b>${fallbackLabel}</b> when viewing ${fixedRangeLabels}, alongside <b>${fixedLabels.join('</b> and <b>')}</b>), per-relay population breakdowns, percentile bands, PromQL queries, and CSV/JSON exports live in <b>Evidence explorer</b>. Hover or use arrow keys on any chart to inspect individual UTC intervals and reporting-relay counts.`
-  :`The Overview pairs a single global <b>Time range</b> control (${rangeList}) with the <b>Concurrent DoS activity</b> hero and all six chart families — desktop displays the selected window alongside <b>All time</b> (or <b>All time</b> full-width when selected), while smaller screens show the selected view. Hero status, KPI tiles, and thresholds always reflect the latest 24h telemetry, and each family card shows a compact 2-stat summary (<b>24-hour average</b> and the active range’s average) with child-chart status pills. Full 2×2 historical summaries (pairing <b>24-hour average</b> with the active range’s average, defaulting to <b>${fallbackLabel}</b> when viewing ${fixedRangeLabels}, alongside <b>${fixedLabels.join('</b> and <b>')}</b>), per-relay population breakdowns, percentile bands, PromQL queries, and CSV/JSON exports live in <b>Evidence explorer</b>. Hover or use arrow keys on any chart to inspect individual UTC days and reporting-relay counts.`;
+  :`The Overview pairs a single global <b>Time range</b> control (${rangeList}) with the <b>Concurrent DoS activity</b> hero and all six chart families — desktop displays the selected window alongside <b>All time</b> (or <b>All time</b> full-width when selected), while smaller screens show the selected view. Hero status, KPI tiles, and thresholds always reflect the latest 24h telemetry, and each family card shows a compact 2-stat summary (<b>24-hour average</b> and the active range’s average) with child-chart status pills. Full 2×2 historical summaries (pairing <b>24-hour average</b> with the active range’s average, defaulting to <b>${fallbackLabel}</b> when viewing ${fixedRangeLabels}, alongside <b>${fixedLabels.join('</b> and <b>')}</b>), per-relay population breakdowns, percentile bands, PromQL queries, and CSV/JSON exports live in <b>Evidence explorer</b>. Hover or use arrow keys on any chart to inspect individual UTC days and reporting-relay counts.`)+' '+explorerNote;
  const intervalLead=hasHour
   ?'The measurements come from Tor MetricsPort across non-overlapping 1-hour UTC intervals (<code>3,600s</code>) for the 24-hour snapshot and non-overlapping 24-hour UTC intervals (00:00:00 to 00:00:00 UTC) for daily views.'
   :'The measurements come from Tor MetricsPort across non-overlapping 24-hour UTC intervals (00:00:00 to 00:00:00 UTC).';
@@ -2153,7 +2275,7 @@ function draw(el,c,r,measuredWidth=null){
  el.classList?.toggle?.('plot-flat-zero',flatZero);
  const domain=niceScale(maxBandHi),x=t=>left+(t-data.start)/(data.end-data.start)*pw,y=v=>top+ph-v/domain.max*ph;
  const safeId=String(c.id).replace(/[^A-Za-z0-9_-]/g,ch=>'_'+ch.codePointAt(0).toString(16)+'_'),id=`missing-${safeId}-${r}`;
- let out=svgHead(width,height,left,id,band?headlineUnit(c,selected):c.display_unit);
+ let out=svgHead(width,height,left,id,plotUnit(c,data.list));
  for(const v of domain.ticks){const yy=y(v);out+=`<line x1="${left}" y1="${yy}" x2="${width-right}" y2="${yy}" class="gridline"/><text x="${left-9}" y="${yy+4}" text-anchor="end">${axisNumber(v)}</text>`;}
  for(const [t] of data.missing)out+=`<rect x="${x(t-data.window)}" y="${top}" width="${Math.max(.5,x(t)-x(t-data.window))}" height="${ph}" fill="url(#${id})" opacity=".55"/>`;
  if(bandRows.length){
@@ -2175,6 +2297,15 @@ function draw(el,c,r,measuredWidth=null){
  for(const s of data.list){
   const path=stepPathStr(s.values,null,data.window,x,y,scale,x0s,x1s);
   if(path)out+=`<path class="measurement-series" d="${path}" fill="none" stroke="${seriesColor(s.color)}" stroke-width="1.9" stroke-linejoin="round"/>`;
+ }
+ if(!compact){
+  const sh=shortHistoryInfo(c,r,plotted(c,r));
+  if(sh&&sh.leadFrac<=0.92){
+   const mx=x(sh.firstStart),labelText='First measured · '+date(sh.firstStart);
+   const fitsRight=mx+Math.max(120,labelText.length*7)<=width-right;
+   const tx=fitsRight?mx+6:mx-6,anchor=fitsRight?'start':'end';
+   out+=`<line class="first-measured-line" x1="${mx.toFixed(2)}" y1="${top}" x2="${mx.toFixed(2)}" y2="${top+ph}"/><text class="first-measured-label" x="${tx.toFixed(2)}" y="${top+13}" text-anchor="${anchor}">${escapeHtml(labelText)}</text>`;
+  }
  }
  el.innerHTML=out+svgXAxisAndFooter(data.start,data.end,width,height,left,right,x,data.window);
  plotMeta.set(el,{c,data,width,left,right,top,pw,ph,scale,band,activeIndex:null});
@@ -2339,11 +2470,11 @@ function inspectPlot(el,index,announce){
   if(relays)metaLines.push(`Reporting relays: ${relays[0]===relays[1]?count(relays[0]):`${count(relays[0])}–${count(relays[1])}`}`);
   announceTitle=announce?'Concurrent DoS activity':null;
  }else{
-  const {c,scale,band}=meta,unit=band?headlineUnit(c,primary(c)):c.display_unit;
+  const {c,scale,band}=meta;
   rows=[];let minPop=Infinity,maxPop=0;
   for(const s of data.list){
    const raw=s.values[clamped]?.[1],n=raw!=null?s.populations.get(t):null;
-   rows.push({name:s.name,color:seriesColor(s.color),value:raw==null?'Missing':scaledText(c,raw)+' '+unit});
+   rows.push({name:s.name,color:seriesColor(s.color),value:raw==null?'Missing':scaledText(c,raw)+' '+headlineUnit(c,s)});
    if(raw!=null&&Number.isInteger(n)&&n>0){if(n<minPop)minPop=n;if(n>maxPop)maxPop=n;}
   }
   metaLines=[];
@@ -2410,11 +2541,11 @@ document.addEventListener('click',async e=>{
  }
  const heroScaleToggle=hit('[data-hero-scale]');if(heroScaleToggle){const next=heroScaleToggle.dataset.heroScale==='symlog'?'symlog':'linear';if(next!==heroScale){heroScale=next;redrawControl(`[data-hero-scale="${heroScale}"]`);}return;}
  if(hit('[data-hero-hsdir]')){heroHsdir=!heroHsdir;redrawControl('[data-hero-hsdir]');return;}
- const allToggle=hit('[data-all-range]');if(allToggle){const nextRange=allToggle.dataset.allRange;if(periodMap.has(nextRange)){const nextHero=heroRangeFor(periodFor(nextRange)||nextRange,timeRanges,isHourlyRelease());if(nextRange!==range||nextHero!==heroRange){requestedRange=nextRange;requestedHeroAll=false;range=nextRange;heroRange=nextHero;redrawControl(`[data-all-range="${range}"]`);}}return;}
+ const allToggle=hit('[data-all-range]')||hit('[data-fit-history]');if(allToggle){const nextRange=allToggle.dataset.allRange||allToggle.dataset.fitHistory;if(periodMap.has(nextRange)){const nextHero=heroRangeFor(periodFor(nextRange)||nextRange,timeRanges,isHourlyRelease());if(nextRange!==range||nextHero!==heroRange){requestedRange=nextRange;requestedHeroAll=false;range=nextRange;heroRange=nextHero;redrawControl(`[data-all-range="${range}"]`);}}return;}
  if(hit('[data-band-toggle]')){bandEnabled=!bandEnabled;redrawControl('[data-band-toggle]');return;}
  const nav=hit('[data-view]');if(nav){e.preventDefault();if(['overview','explorer','fixes','methods'].includes(nav.dataset.view))setView(nav.dataset.view);return;}
  const ex=hit('[data-explore]');if(ex){e.preventDefault();const f=family(ex.dataset.explore),c=chart(ex.dataset.chart)||(f&&chart(f.primary)),r=periodMap.has(ex.dataset.range)?ex.dataset.range:range,hasSeries=!!(ex.hasAttribute?.('data-series')||Object.hasOwn(ex.dataset,'series')),sKey=hasSeries?(ex.getAttribute?.('data-series')??ex.dataset.series??''):undefined;if(c)setView('explorer',r,c.family_id,c.id,undefined,sKey);return;}
- const child=hit('[data-child]');if(child){e.preventDefault();const c=chart(child.dataset.child);if(c)setView('explorer',range,c.family_id,c.id);return;}
+ const child=hit('[data-child]');if(child){e.preventDefault();const c=chart(child.dataset.child),hasSeries=!!(child.hasAttribute?.('data-series')||Object.hasOwn(child.dataset,'series')),sKey=hasSeries?(child.getAttribute?.('data-series')??child.dataset.series??''):undefined;if(c)setView('explorer',range,c.family_id,c.id,undefined,sKey);return;}
  const fam=hit('[data-family]');if(fam){const f=family(fam.dataset.family);if(f)setView('explorer',range,f.id,f.primary);return;}
  if(hit('[data-methods]')){e.preventDefault();if(!setView('methods'))return;window.history.replaceState(null,'',url('methods')+'#reference');focusDestination('#reference');document.getElementById('reference')?.scrollIntoView({block:'start'});return;}
  const cp=hit('[data-copy]');if(cp){
