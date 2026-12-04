@@ -1932,7 +1932,12 @@ function chartLiveAlert(ch){
   const hr=evalPeriod('hour');
   if(hr)return hr;
   const day=evalPeriod('day');
-  return day?{...day,subsided:true}:null;
+  if(!day)return null;
+  const hrCur=day.series.current?.hour,hrRef=day.series.reference?.hour;
+  const hrVal=hrCur?.valid===true?currentValue(day.series,ch,'hour'):null;
+  const hrRank=hrRef?.flat_zero?0:hrRef?.current_percentile;
+  const hrUsable=hrVal!==null&&hrRef&&Number.isInteger(hrRef.n)&&hrRef.n>=20&&(hrRef.flat_zero===true||isFiniteNumber(hrRank));
+  return {...day,subsided:Boolean(hrUsable),hourUnavailable:!hrUsable};
  }
  return evalPeriod('day');
 }
@@ -2105,7 +2110,11 @@ function explorer(){
    const seriesAttr=alert?` data-series="${escapeHtml(alert.series.key)}"`:'';
    let alertHtml='',alertTitle='';
    if(alert){
-    const winDesc=alert.subsided?'Recent 24h alert (calm in last 1h)':(alert.period==='hour'?'Live 1h alert':'Live 24h alert');
+    const winDesc=alert.subsided
+     ?'Recent 24h alert (calm in last 1h)'
+     :alert.hourUnavailable
+      ?'Recent 24h alert (1h comparison unavailable)'
+      :(alert.period==='hour'?'Live 1h alert':'Live 24h alert');
     const tierDesc=alert.state==='high'?'≥99th pct':'≥90th pct';
     const detail=`${winDesc}: ${alert.series.name} (${formatPercentileOrdinal(alert.rank)} pct, ${tierDesc})`;
     alertTitle=` title="${escapeHtml(detail)}"`;

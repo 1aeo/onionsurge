@@ -4508,6 +4508,14 @@ copyCtrl.app.start();
   const introSer=chart('introduction_rejections',navDotDoc).series[0];
   introSer.current.day.valid=true;introSer.current.day.value=120;
   Object.assign(introSer.reference.day,{n:80,current_percentile:92,flat_zero:false});
+  const protoSer=chart('protocol_closes',navDotDoc).series[0];
+  protoSer.current.day.valid=true;protoSer.current.day.value=90;
+  Object.assign(protoSer.reference.day,{n:80,current_percentile:93,flat_zero:false});
+  protoSer.current.hour.valid=false;
+  const qLimitSer=chart('queue_limit_circuits',navDotDoc).series[0];
+  qLimitSer.current.day.valid=true;qLimitSer.current.day.value=90;
+  Object.assign(qLimitSer.reference.day,{n:80,current_percentile:94,flat_zero:false});
+  qLimitSer.reference.hour={n:0,current_percentile:null,flat_zero:false};
   // Context & gauge charts already have >=99th in fullHeroDoc (99.5 / 99.2), make sure incoming_connections stays excluded too.
   const dotCtrl=application('?view=explorer&chart=directory_requests&range=24h',navDotDoc);
   dotCtrl.app.start();
@@ -4516,6 +4524,10 @@ copyCtrl.app.start();
   assert.doesNotMatch(dotHtml,/data-child="transport_rejections"[^>]*dot-subsided/);
   assert.match(dotHtml,/data-child="hsdir_fetches" data-series="refused"[\s\S]*?nav-alert-dot dot-high"/,'high 1h alert on non-primary refused series renders high dot');
   assert.match(dotHtml,/data-child="introduction_rejections" data-series="introduction_rejections"[\s\S]*?nav-alert-dot dot-elevated dot-subsided"/,'subsided 24h-only alert renders hollow ring');
+  assert.match(dotHtml,/data-child="protocol_closes"[^>]*title="Recent 24h alert \(1h comparison unavailable\)/,'invalid hourly coverage keeps solid dot with 1h comparison unavailable text');
+  assert.doesNotMatch(dotHtml,/data-child="protocol_closes"[^>]*dot-subsided/);
+  assert.match(dotHtml,/data-child="queue_limit_circuits"[^>]*title="Recent 24h alert \(1h comparison unavailable\)/,'missing hourly reference keeps solid dot with 1h comparison unavailable text');
+  assert.doesNotMatch(dotHtml,/data-child="queue_limit_circuits"[^>]*dot-subsided/);
   assert.match(dotHtml,/class="family-tree-legend"[\s\S]*?≥90th[\s\S]*?≥99th[\s\S]*?24h only/);
   for(const nonAlertId of ['incoming_connections','open_connections','open_circuits','directory_waiting']){
    const linkMatch=dotHtml.match(new RegExp(`<a[^>]*data-child="${nonAlertId}"[\\s\\S]*?<\\/a>`));
